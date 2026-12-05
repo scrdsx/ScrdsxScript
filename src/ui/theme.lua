@@ -3,26 +3,28 @@
 local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 local function pickFont(n, fb) local ok, f = pcall(function() return Enum.Font[n] end); return (ok and f) or fb end
 local T = {
-	-- v6 "Mocha": warm espresso surfaces, cream text, a soft latte-cream accent
-	bg = Color3.fromRGB(16, 14, 13),
-	side = Color3.fromRGB(21, 19, 17),
-	panel = Color3.fromRGB(25, 22, 20),
-	elem = Color3.fromRGB(35, 31, 28),
-	hover = Color3.fromRGB(44, 39, 35),
-	stroke = Color3.fromRGB(40, 36, 32),
-	text = Color3.fromRGB(245, 239, 229),
-	sub = Color3.fromRGB(172, 162, 150),
-	dim = Color3.fromRGB(114, 106, 97),
-	accent = Color3.fromRGB(236, 211, 172),
-	accentDim = Color3.fromRGB(52, 45, 37),
-	off = Color3.fromRGB(62, 56, 50),
-	chip = Color3.fromRGB(247, 233, 209),
-	gradA = Color3.fromRGB(214, 176, 128),
-	gradB = Color3.fromRGB(247, 230, 202),
-	strokeOn = Color3.fromRGB(104, 88, 68),
+	-- v8 "Carbon": cool graphite surfaces, crisp off-white text, one lime accent. Squared corners, hairlines instead of shadows.
+	bg = Color3.fromRGB(11, 12, 15),
+	side = Color3.fromRGB(14, 15, 19),
+	panel = Color3.fromRGB(18, 20, 25),
+	elem = Color3.fromRGB(26, 28, 35),
+	hover = Color3.fromRGB(33, 36, 44),
+	stroke = Color3.fromRGB(31, 34, 41),
+	text = Color3.fromRGB(236, 239, 244),
+	sub = Color3.fromRGB(150, 156, 168),
+	dim = Color3.fromRGB(96, 102, 114),
+	accent = Color3.fromRGB(198, 241, 106),
+	accentDim = Color3.fromRGB(32, 41, 26),
+	off = Color3.fromRGB(54, 58, 68),
+	chip = Color3.fromRGB(226, 248, 186),
+	gradA = Color3.fromRGB(168, 205, 90),
+	gradB = Color3.fromRGB(215, 246, 151),
+	strokeOn = Color3.fromRGB(78, 99, 46),
 	font = pickFont("BuilderSansMedium", Enum.Font.Gotham),
 	bold = pickFont("BuilderSansBold", Enum.Font.GothamBold),
 	semi = pickFont("BuilderSansBold", Enum.Font.GothamBold),
+	title = pickFont("MontserratBold", pickFont("BuilderSansExtraBold", Enum.Font.GothamBold)),
+	mono = pickFont("RobotoMono", Enum.Font.Code),
 }
 
 local Theme = { T = T }
@@ -38,9 +40,9 @@ function Theme.Palette(accent, bg)
 	if not accent and not bg then return DEFAULT_P end
 	accent, bg = accent or DEFAULT_P.accent, bg or DEFAULT_P.bg
 	return {
-		accent = accent, accentDim = bg:Lerp(accent, .16), chip = accent:Lerp(WHITE, .45), gradA = accent:Lerp(BLACK, .15),
-		gradB = accent:Lerp(WHITE, .3), strokeOn = bg:Lerp(accent, .42),
-		bg = bg, side = lift(bg, 3), panel = lift(bg, 7), elem = lift(bg, 15), hover = lift(bg, 22), stroke = lift(bg, 21), off = lift(bg, 40), dim = lift(bg, 80),
+		accent = accent, accentDim = bg:Lerp(accent, .13), chip = accent:Lerp(WHITE, .45), gradA = accent:Lerp(BLACK, .15),
+		gradB = accent:Lerp(WHITE, .3), strokeOn = bg:Lerp(accent, .36),
+		bg = bg, side = lift(bg, 3), panel = lift(bg, 7), elem = lift(bg, 15), hover = lift(bg, 22), stroke = lift(bg, 20), off = lift(bg, 43), dim = lift(bg, 85),
 	}
 end
 

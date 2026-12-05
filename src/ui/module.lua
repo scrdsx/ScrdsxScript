@@ -1,20 +1,20 @@
--- UI module card (v6): a card in a two-column grid: name, status line, a cream edge bar when on, expand arrow and switch; settings open inside.
+-- UI module tile (v8 "Carbon"): a squared tile in a two-column grid: a status square, the name, a status line, a settings button and
+-- the switch. Settings open in the window's drawer (slides in from the right), not inside the tile.
 local Sfx = __import("core/sfx")
+local Icons = __import("core/icons")
 local B = __import("ui/base")
 local T = B.T
 local tween, new, corner, pad, bind, mkStroke, text, makeSwitch = B.tween, B.new, B.corner, B.pad, B.bind, B.mkStroke, B.text, B.makeSwitch
-local row, rowLabel, register = B.row, B.rowLabel, B.register
-local WHITE, BLACK = B.WHITE, B.BLACK
+local register = B.register
 
 return function(M)
-	-- MODULE CARD -----------------------------------------------------------------------------------------------------------------
-	-- A card in a two-column grid: name, a status line, an expand arrow (when it has settings) and a switch.
-	-- Click the card to switch it on / off; click the arrow (or right-click the card) to open its settings inside the card.
 	-- local m = tab:Module({ Name = "Suspension", Default = false, Callback = function(on) end })
 	-- m:Slider({...}) / m:Toggle({...}) / m:Keybind({...}) / m:Button({...}) / m:Label({...}) / m:Choice({...}) add settings to it.
+	-- Click the tile to switch it on / off; click the settings button (or right-click the tile) to open its settings.
 	local function gridFor(tab)
 		if tab.grid and tab.grid.Parent then return tab.grid end
 		local win = tab.win
+		tab.group = nil -- rows after this grid start a new group below it
 		local g = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = tab.page })
 		local cols = {}
 		for i = 1, 2 do
@@ -36,55 +36,52 @@ return function(M)
 		local col = cols[1].n <= cols[2].n and cols[1] or cols[2]
 		col.n = col.n + 1
 
-		local card = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0, LayoutOrder = col.n, Parent = col.frame }, { corner(12) })
-		local cstroke = new("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = card })
-		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = card })
-
-		local state, count, open = false, 0, false
+		local state, count = false, 0
 		local obj = {}
-		bind(win, card, "BackgroundColor3", "panel")
-		bind(win, cstroke, "Color", function() return state and T.strokeOn or T.stroke end)
+		local tile = new("Frame", { Size = UDim2.new(1, 0, 0, 62), BorderSizePixel = 0, LayoutOrder = col.n, Parent = col.frame }, { corner(8) })
+		local tstroke = new("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = tile })
+		bind(win, tile, "BackgroundColor3", function() return state and T.accentDim or T.panel end)
+		bind(win, tstroke, "Color", function() return state and T.strokeOn or T.stroke end)
 
-		local head = new("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, LayoutOrder = 1, Parent = card })
-		-- on: a short cream bar grows on the left edge (v6: no glow, no wash)
-		local edge = new("Frame", { AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 0, .5, 0), Size = UDim2.fromOffset(3, 0), BorderSizePixel = 0, Parent = head }, { corner(2) })
-		bind(win, edge, "BackgroundColor3", "accent")
-		local nameL = text(win, o.Name, 14, "text", T.semi); nameL.Position = UDim2.fromOffset(18, 11); nameL.Size = UDim2.new(1, -116, 0, 18); nameL.TextWrapped = false; nameL.TextTruncate = Enum.TextTruncate.AtEnd; nameL.Parent = head
+		local dot = new("Frame", { AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 16, 0, 21), Size = UDim2.fromOffset(6, 6), BorderSizePixel = 0, Parent = tile }, { corner(2) })
+		bind(win, dot, "BackgroundColor3", function() return state and T.accent or T.off end)
+		local nameL = text(win, o.Name, 14, "text", T.semi); nameL.Position = UDim2.fromOffset(30, 12); nameL.Size = UDim2.new(1, -124, 0, 18); nameL.TextWrapped = false; nameL.TextTruncate = Enum.TextTruncate.AtEnd; nameL.Parent = tile
 		bind(win, nameL, "TextColor3", function() return state and T.text or T.sub end)
-		local statL = text(win, "", 12, "dim"); statL.Position = UDim2.fromOffset(18, 30); statL.Size = UDim2.new(1, -116, 0, 15); statL.TextWrapped = false; statL.TextTruncate = Enum.TextTruncate.AtEnd; statL.Parent = head
+		local statL = text(win, "", 11, "dim", T.mono); statL.Position = UDim2.fromOffset(30, 33); statL.Size = UDim2.new(1, -124, 0, 14); statL.TextWrapped = false; statL.TextTruncate = Enum.TextTruncate.AtEnd; statL.Parent = tile
 		bind(win, statL, "TextColor3", function() return state and T.accent or T.dim end)
-		local sw, setSwitch = makeSwitch(win, head, Vector2.new(1, .5), UDim2.new(1, -16, .5, 0), function() return state end)
+		local _, setSwitch = makeSwitch(win, tile, Vector2.new(1, .5), UDim2.new(1, -14, .5, 0), function() return state end)
 
-		local body = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, LayoutOrder = 2, Parent = card })
-		local sep = new("Frame", { Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(14, 0), BorderSizePixel = 0, Parent = body })
-		bind(win, sep, "BackgroundColor3", "stroke")
-		local inner = new("Frame", { Position = UDim2.fromOffset(0, 1), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Parent = body }, { pad(8, 8, 6, 10) })
+		-- settings live in the drawer: one frame per module, shown while it is the open one
+		local inner = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false, Parent = win.drawerScroll })
 		new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = inner })
 
 		local function status()
-			local s = state and "On" or "Off"
+			local s = state and "ACTIVE" or "OFF"
 			if count > 0 then s = s .. "  ·  " .. count .. (count == 1 and " setting" or " settings") end
-			statL.Text = s
+			return s
 		end
 		local function paint(animate)
-			local c = state and T.strokeOn or T.stroke
-			local eh = UDim2.fromOffset(3, state and 26 or 0)
+			local bg, st = state and T.accentDim or T.panel, state and T.strokeOn or T.stroke
+			local nc, sc, dc = state and T.text or T.sub, state and T.accent or T.dim, state and T.accent or T.off
 			if animate then
-				tween(cstroke, .2, { Color = c }); tween(edge, .3, { Size = eh }, Enum.EasingStyle.Quart)
-				tween(nameL, .2, { TextColor3 = state and T.text or T.sub }); tween(statL, .2, { TextColor3 = state and T.accent or T.dim })
+				tween(tile, .2, { BackgroundColor3 = bg }); tween(tstroke, .2, { Color = st }); tween(dot, .2, { BackgroundColor3 = dc })
+				tween(nameL, .2, { TextColor3 = nc }); tween(statL, .2, { TextColor3 = sc })
 			else
-				cstroke.Color = c; edge.Size = eh; nameL.TextColor3 = state and T.text or T.sub; statL.TextColor3 = state and T.accent or T.dim
+				tile.BackgroundColor3 = bg; tstroke.Color = st; dot.BackgroundColor3 = dc; nameL.TextColor3 = nc; statL.TextColor3 = sc
 			end
+			statL.Text = status()
 		end
+		local mod
 		local function apply(v, silent)
 			local changed = v ~= state
 			state = v
-			setSwitch(v, not silent); paint(not silent); status()
+			setSwitch(v, not silent); paint(not silent)
 			if changed then
 				realTab.onCount = math.max(0, realTab.onCount + (v and 1 or -1))
 				realTab.refreshBadge()
 				win:_refreshArray()
 			end
+			if win.drawerMod == mod then win:_drawerSync(not silent) end
 			if not silent then
 				Sfx.Play(v and "on" or "off")
 				if o.Callback then task.spawn(o.Callback, v) end
@@ -92,43 +89,50 @@ return function(M)
 		end
 		function obj:Set(v, silent) apply(v, silent) end
 		function obj:Get() return state end
-		obj.frame = card
+		obj.frame = tile
 
-		-- expand arrow, left of the switch (only when the module has settings)
-		local exp = new("TextButton", { AnchorPoint = Vector2.new(1, .5), Position = UDim2.new(1, -64, .5, 0), Size = UDim2.fromOffset(28, 28), BorderSizePixel = 0, AutoButtonColor = false, Text = "", Visible = false, ZIndex = 3, Parent = head }, { corner(14) })
-		bind(win, exp, "BackgroundColor3", "elem")
-		local chev = text(win, "▾", 13, "sub", T.bold, Enum.TextXAlignment.Center); chev.Size = UDim2.fromScale(1, 1); chev.TextWrapped = false; chev.ZIndex = 4; chev.Parent = exp
+		-- settings button, left of the switch (only when the module has settings)
+		local gear = new("TextButton", { AnchorPoint = Vector2.new(1, .5), Position = UDim2.new(1, -58, .5, 0), Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = "", Visible = false, ZIndex = 3, Parent = tile }, { corner(6) })
+		bind(win, gear, "BackgroundColor3", "hover")
+		local gIco = Icons.Make(gear, 17, 14, UDim2.fromScale(.5, .5))
+		local gEl, gProp
+		if gIco then
+			gIco.AnchorPoint = Vector2.new(.5, .5); gIco.ZIndex = 4; bind(win, gIco, "ImageColor3", "dim"); gEl, gProp = gIco, "ImageColor3"
+		else
+			local g = text(win, "•••", 10, "dim", T.bold, Enum.TextXAlignment.Center); g.Size = UDim2.fromScale(1, 1); g.TextWrapped = false; g.ZIndex = 4; g.Parent = gear; gEl, gProp = g, "TextColor3"
+		end
+
 		local function setOpen(v)
 			if count == 0 then v = false end
-			open = v
-			body.Visible = v
-			tween(chev, .2, { Rotation = v and 180 or 0 })
-			tween(chev, .18, { TextColor3 = v and T.accent or T.sub })
+			if v then win:_openDrawer(mod) elseif win.drawerMod == mod then win:_closeDrawer() end
 		end
+		mod = {
+			name = o.Name, get = function() return state end, apply = function(v) apply(v) end, status = status, inner = inner,
+			onClose = function() end, setOpen = setOpen, hidden = o.Hidden == true,
+		}
 		function obj:SetOpen(v) setOpen(v) end
-		exp.MouseButton1Click:Connect(function() Sfx.Play("click", .5); setOpen(not open) end)
-		exp.MouseEnter:Connect(function() tween(exp, .12, { BackgroundColor3 = T.hover }) end)
-		exp.MouseLeave:Connect(function() tween(exp, .15, { BackgroundColor3 = T.elem }) end)
+		gear.MouseButton1Click:Connect(function() Sfx.Play("click", .5); setOpen(true) end)
+		gear.MouseEnter:Connect(function() tween(gear, .12, { BackgroundTransparency = 0 }); tween(gEl, .12, { [gProp] = T.text }) end)
+		gear.MouseLeave:Connect(function() tween(gear, .15, { BackgroundTransparency = 1 }); tween(gEl, .15, { [gProp] = T.dim }) end)
 
-		local hit = new("TextButton", { Size = UDim2.new(1, -100, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = head })
-		local swHit = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 50, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = head })
+		local hit = new("TextButton", { Size = UDim2.new(1, -96, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = tile })
+		local swHit = new("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 52, 1, 0), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = tile })
 		hit.MouseButton1Click:Connect(function() apply(not state) end)
 		swHit.MouseButton1Click:Connect(function() apply(not state) end)
-		hit.MouseButton2Click:Connect(function() setOpen(not open) end)
-		hit.MouseEnter:Connect(function() tween(card, .12, { BackgroundColor3 = T.elem }) end)
-		hit.MouseLeave:Connect(function() tween(card, .15, { BackgroundColor3 = T.panel }) end)
+		hit.MouseButton2Click:Connect(function() setOpen(true) end)
+		hit.MouseEnter:Connect(function() if not state then tween(tile, .12, { BackgroundColor3 = T.elem }) end end)
+		hit.MouseLeave:Connect(function() tween(tile, .15, { BackgroundColor3 = state and T.accentDim or T.panel }) end)
 
 		local sub = { page = inner, win = win, realTab = realTab, modName = o.Name, inModule = true }
 		setmetatable(sub, { __index = M })
-		local ent = { frame = card, name = o.Name:lower(), tab = realTab }
+		local ent = { frame = tile, name = o.Name:lower(), tab = realTab }
 		table.insert(win.rows, ent)
-		local mod = { name = o.Name, get = function() return state end, setOpen = setOpen, hidden = o.Hidden == true }
 		table.insert(win.modules, mod)
 		for _, k in ipairs({ "Toggle", "Slider", "Keybind", "Button", "Label", "TextBox", "ColorPicker", "Choice", "Section" }) do
 			obj[k] = function(_, opts)
 				if k ~= "Section" then
 					count = count + 1
-					exp.Visible = true; status()
+					gear.Visible = true; statL.Text = status()
 					if opts and opts.Name then ent.name = ent.name .. " " .. tostring(opts.Name):lower() end
 				end
 				return M[k](sub, opts)

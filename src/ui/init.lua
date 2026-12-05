@@ -1,5 +1,6 @@
--- Scrdsx UI library v4 (entry point). The look: sidebar with search and grouped tabs, a header with live fps / ping, modules as cards
--- in two columns whose settings open inside the card, dropdowns, a module list HUD and toasts. Nothing runs per frame.
+-- Scrdsx UI library v8 "Carbon" (entry point). The look: a slim icon rail with tooltips, a header with breadcrumb + big title, search
+-- and live fps / ping, modules as squared tiles in two columns whose settings open in a drawer from the right, page settings as
+-- grouped lists, dropdowns, a module list panel and bottom-right toasts. Nothing runs per frame.
 --   ui/theme.lua        colour tokens + palette maths
 --   ui/base.lua         helpers, row shapes, settings registry
 --   ui/window.lua       window, tabs, search, toasts, module list, configs, theme switching

@@ -27,7 +27,7 @@ return function(ctx)
 	tSet:Toggle({ Name = "Unlock the FPS limit", Default = false, Callback = function(v) FPS.SetUnlock(v) end })
 	tSet:Slider({ Name = "FPS limit", Min = 30, Max = 360, Step = 10, Default = FPS.CapValue, Suffix = " fps", Callback = function(v) FPS.SetCap(v) end })
 	-- theme: accent + background as hex, applied to the window, remembered between sessions
-	local THEME_FILE = "ScrdsxScript/theme_v6.json"
+	local THEME_FILE = "ScrdsxScript/theme_v8.json"
 	local theme = { accent = "", bg = "" }
 	local function parseHex(t)
 		t = tostring(t or ""):gsub("[#%s]", "")
@@ -67,11 +67,13 @@ return function(ctx)
 		theme.bg = toHex(col); applyTheme(final)
 	end })
 	local THEMES = {
-		{ "Default", UI.Palette().accent, UI.Palette().bg }, { "Mono", Color3.fromRGB(236, 237, 242), Color3.fromRGB(14, 14, 16) }, { "Aurora", Color3.fromRGB(139, 92, 246), Color3.fromRGB(11, 10, 22) }, { "Amber", Color3.fromRGB(243, 156, 18), Color3.fromRGB(14, 13, 12) }, { "Ocean", Color3.fromRGB(52, 152, 219), Color3.fromRGB(10, 16, 26) },
-		{ "Violet", Color3.fromRGB(155, 110, 255), Color3.fromRGB(14, 12, 26) }, { "Mint", Color3.fromRGB(46, 204, 150), Color3.fromRGB(10, 20, 18) },
-		{ "Rose", Color3.fromRGB(255, 105, 160), Color3.fromRGB(22, 12, 18) }, { "Crimson", Color3.fromRGB(231, 76, 60), Color3.fromRGB(20, 11, 11) },
+		{ "Carbon (default)", UI.Palette().accent, UI.Palette().bg }, { "Ice", Color3.fromRGB(120, 204, 255), Color3.fromRGB(10, 13, 18) },
+		{ "Mono", Color3.fromRGB(232, 234, 240), Color3.fromRGB(12, 12, 14) }, { "Amber", Color3.fromRGB(255, 176, 64), Color3.fromRGB(14, 13, 12) },
+		{ "Coral", Color3.fromRGB(255, 122, 104), Color3.fromRGB(16, 12, 12) }, { "Orchid", Color3.fromRGB(196, 150, 255), Color3.fromRGB(13, 12, 19) },
+		{ "Mint", Color3.fromRGB(96, 230, 176), Color3.fromRGB(10, 16, 15) }, { "Rose", Color3.fromRGB(255, 120, 170), Color3.fromRGB(18, 12, 15) },
+		{ "Mocha (old)", Color3.fromRGB(236, 211, 172), Color3.fromRGB(16, 14, 13) },
 	}
-	local themeNames, themeName = {}, "Default"
+	local themeNames, themeName = {}, "Carbon (default)"
 	for _, t in ipairs(THEMES) do themeNames[#themeNames + 1] = t[1] end
 	tSet:Choice({ Name = "Theme preset", NoSave = true, Options = themeNames, Default = themeName, Callback = function(v)
 		themeName = v
@@ -84,8 +86,8 @@ return function(ctx)
 	if theme.accent ~= "" or theme.bg ~= "" then task.defer(applyTheme, false) end
 	tSet:Section("Quick accent colours")
 	for _, pr in ipairs({
-		{ "Blue", Color3.fromRGB(64, 132, 255) }, { "Violet", Color3.fromRGB(146, 104, 255) }, { "Green", Color3.fromRGB(46, 196, 120) },
-		{ "Red", Color3.fromRGB(236, 82, 82) }, { "Orange", Color3.fromRGB(245, 160, 60) }, { "Silver", Color3.fromRGB(205, 205, 214) },
+		{ "Lime", Color3.fromRGB(198, 241, 106) }, { "Ice", Color3.fromRGB(120, 204, 255) }, { "Orchid", Color3.fromRGB(196, 150, 255) },
+		{ "Coral", Color3.fromRGB(255, 122, 104) }, { "Amber", Color3.fromRGB(255, 176, 64) }, { "Silver", Color3.fromRGB(214, 218, 228) },
 	}) do
 		tSet:Button({ Name = "Accent: " .. pr[1], Callback = function()
 			accentPick:Set(pr[2], true)

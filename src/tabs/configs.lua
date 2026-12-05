@@ -73,6 +73,7 @@ return function(ctx)
 			win:Notify("Deleted: " .. gone .. "  (now on 'default')")
 		end })
 		tCfg:Toggle({ Name = "Autosave every 5 seconds", Default = true, NoSave = true, Callback = function(v) autosave = v end })
+		tCfg:Section("Saved configs") -- the Load buttons (refreshList) land in this group
 	else
 		tCfg:Label({ Name = "Configs", Value = "executor has no file functions" })
 	end
