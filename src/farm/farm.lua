@@ -286,11 +286,33 @@ local findInv -- defined with the bomb helpers
 local robbedState -- defined before runOnce
 local function char() return lp.Character end
 local function hum() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+-- arrested = inside the prison building: nothing works there (throws are refused, the car is far), so the run is unwound like a death
+local prisonBox, prisonAt = nil, 0
+local function inPrison()
+	local c = char()
+	local r = c and c:FindFirstChild("HumanoidRootPart")
+	if not r then return false end
+	if not prisonBox then
+		local b = workspace:FindFirstChild("Buildings")
+		local m = b and b:FindFirstChild("Prison")
+		if m and m:IsA("Model") then
+			local ok, cf, sz = pcall(m.GetBoundingBox, m)
+			if ok then prisonBox = { cf = cf, sz = sz } end
+		end
+	end
+	if not prisonBox then return false end
+	local rel = prisonBox.cf:PointToObjectSpace(r.Position)
+	return math.abs(rel.X) < prisonBox.sz.X / 2 and math.abs(rel.Y) < prisonBox.sz.Y / 2 and math.abs(rel.Z) < prisonBox.sz.Z / 2
+end
 local function check()
 	if not alive() then error(Stop, 0) end
 	if runChar then
 		local h = hum()
 		if char() ~= runChar or not h or h.Health <= 0 then error(Dead, 0) end
+		if os.clock() - prisonAt > 0.5 then
+			prisonAt = os.clock()
+			if inPrison() then error(Dead, 0) end
+		end
 	end
 end
 local function hrp() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
@@ -1521,10 +1543,13 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	end
 	if not errMsg then
 		waitLoot(bank, 8)
-		-- their loot: down the corridor and stand on the last stop (they pick up from there for ~6 s), then whatever is left
+		-- their loot: down the corridor and stand on the last stop (they pick up from there for ~6 s), then back out. The whole thing
+		-- (blast -> in the car) took them 17 s; the police arrive while you stand in the bank, so it is time-boxed the same way
+		local tBlast = os.clock()
 		route(ROUTE.bankLootIn, "Bank: to the loot (their route)", 75, true)
-		lootHere(bank, "Bank", 9)
-		lootNear(bank, "Bank", 25)
+		lootHere(bank, "Bank", 6.5)
+		local spare = 9 - (os.clock() - tBlast)
+		if anyEnabled(bank) and spare > 2 then lootNear(bank, "Bank", spare) end
 		-- last resort for piles the server refused (a room behind a shut door): break the nearest door once, then loot again
 		local tries = 0
 		while anyEnabled(bank) and tries < 2 do
@@ -2111,14 +2136,16 @@ function Farm.Start()
 			if not ok and err == Dead then
 				-- died (blast, other players): drop every hold, wait for the respawn, then run again from the new body
 				deaths = deaths + 1
-				flog(("died during the run (%d)"):format(deaths))
+				local wasPrison = inPrison()
+				if wasPrison then deaths = deaths - 1 end
+				flog(wasPrison and "arrested: waiting in prison until you are out" or ("died during the run (%d)"):format(deaths))
 				notify("Autofarm: you died, waiting for the respawn", "warn")
 				holdCar, pin, noclip, sinkCar = nil, nil, false, false
 				runChar = nil
 				pcall(function() Loot.Busy = false end)
 				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
 				local t = os.clock()
-				repeat task.wait(0.25) until not alive() or os.clock() - t > 30 or (char() and hum() and hum().Health > 0 and hrp())
+				repeat task.wait(0.25) until not alive() or os.clock() - t > (wasPrison and 240 or 30) or (char() and hum() and hum().Health > 0 and hrp() and not inPrison())
 				if not alive() then break end
 				task.wait(2)
 				retry = true
