@@ -817,8 +817,13 @@ local function throwBomb(at, label)
 	task.wait(0.3)
 	say(label .. ": bomb thrown, waiting for the blast")
 	fire("bomb", tool, at)
-	task.wait(0.2)
+	-- exactly the recorded order: tool away right after the throw, the detonate call (Q) ~0.2 s after it, while still standing
+	-- at the throw spot (the bomb has a fuse after this call; the farm walks away afterwards)
+	task.wait(0.03)
 	pcall(function() hum():UnequipTools() end)
+	task.wait(0.17)
+	if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
+	flog(label .. ": thrown, detonate sent")
 end
 -- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
@@ -1523,7 +1528,7 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 	end
 	-- one buy at a time, and only the next one after the server answered (bomb count up or money down); a bomb is 1125
 	local b0, bought, misses, cashSeen = bombCount(), 0, 0, false
-	while bought < needBombs and misses < 2 do
+	while bought < needBombs and misses < 3 do
 		check()
 		say(("Dealer: buying bombs (%d/%d)"):format(bought, needBombs))
 		local c0, m0 = bombCount(), money()
@@ -1534,12 +1539,13 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 			if bombCount() > c0 or (m0 and m and m < m0) then got = true; if m0 and m and m < m0 then cashSeen = true end; break end
 			task.wait(0.1)
 		end
-		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1 end
+		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1; task.wait(1.2) end
 	end
 	if needBombs > 0 then flog(("sell stop: bought %d of %d (count %d -> %d, money %s)"):format(bought, needBombs, b0, bombCount(), tostring(money()))) end
 	if bought == 0 and needBombs > 0 and not cashSeen then
 		-- the buy from the seat did nothing: get out and buy at the counter (finds the shop call by itself)
 		flog("buy from the car did not add bombs, buying on foot")
+		if not seated() then enterCar() end
 		local ok, e = pcall(JOBS.buy.run, needBombs - (bombCount() - b0))
 		if not ok then if e == Stop then error(Stop, 0) end; flog("on-foot buy: " .. tostring(e)) end
 		if not seated() then enterCar() end
