@@ -577,16 +577,22 @@ local function fly(dest, label)
 		local gap = (r and sp) and (r.Position - sp.Position).Magnitude or -1
 		flog(("landed: seated=%s, %.0f st between you and the seat"):format(tostring(seated()), gap))
 		-- shaken out of the seat on touchdown but right beside the car (club, 7 st): sit straight back in instead of failing the job
-		if not seated() and gap >= 0 and gap < 40 then
+		if not seated() and gap >= 0 and gap < 300 then
 			local st, h = seat(), hum()
-			for n = 1, 5 do
+			for n = 1, 8 do
 				if seated() or not (st and h) then break end
+				local r2 = hrp()
+				-- a character that slid off (68 st away in the last run): put the car right under it, then sit
+				if gap >= 12 and r2 then holdCar = CFrame.new(r2.Position - Vector3.new(0, 2.5, 0)) * rot end
+				task.wait(0.1)
 				pcall(function() st:Sit(h) end)
 				interact(st, "seat", "start")
 				task.wait(0.15)
 				interact(st, "seat", "stop")
 				task.wait(0.2)
 			end
+			holdCar = nil
+			if seated() then for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end end
 			flog(("re-seated after the landing: %s"):format(tostring(seated())))
 		end
 		if not seated() then error(("not in the car after the flight (%.0f st from the seat)"):format(gap), 0) end
@@ -1708,7 +1714,17 @@ end
 local function registerList()
 	local out = {}
 	local me = (pin and pin.Position) or (hrp() and hrp().Position)
-	for _, r in ipairs(CS:GetTagged("Cash Register")) do
+	local cands, seenR = {}, {}
+	local function addAll(tag)
+		for _, r in ipairs(CS:GetTagged(tag)) do if not seenR[r] then seenR[r] = true; cands[#cands + 1] = r end end
+	end
+	addAll("Cash Register")
+	-- ATMs: nothing is known about them yet (no recording), so anything carrying a tag with "atm" in its name is tried like a register
+	local okT, tags = pcall(function() return CS:GetAllTags() end)
+	if okT and type(tags) == "table" then
+		for _, tg in ipairs(tags) do if type(tg) == "string" and tg:lower():find("atm", 1, true) then addAll(tg) end end
+	end
+	for _, r in ipairs(cands) do
 		local p = registerPos(r)
 		if p and p.Y > -3 and r:GetAttribute("TimedOut") ~= true and (r:GetAttribute("Health") or 1) > 0 and not coolActive(registerKey(r)) then
 			out[#out + 1] = { inst = r, pos = p, d = me and (p - me).Magnitude or 0 }
@@ -1729,6 +1745,17 @@ local function lootDrops(secs)
 		end
 	end
 end
+-- the game punches with the F key: its own handler plays the swing and only then tells the server, and the server only damages things for a
+-- real swing (found with punch_probe in v0.16.5; a bare "hit" remote call does nothing: 8 punches, Health 48 -> 48 in the 1.8.1 run)
+local VIM = game:GetService("VirtualInputManager")
+local function punchKey()
+	local ok = pcall(function()
+		VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+		task.wait(0.06)
+		VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+	end)
+	if not ok then fire("hit") end
+end
 local function robRegister(entry)
 	local r, pos = entry.inst, entry.pos
 	if not seated() then enterCar() end
@@ -1736,36 +1763,53 @@ local function robRegister(entry)
 	fly(carSpot(pos), "Register")
 	leaveCar()
 	local part = r:IsA("BasePart") and r or r:FindFirstChildWhichIsA("BasePart", true)
-	local stand = part and standNear(part, 2.2, r) or (pos - Vector3.new(0, 3, 0))
-	walk(stand, "Register: to the register", 75, true)
-	do
-		local mp = hrp()
-		flog(("Register: standing %.1f st from it, Health=%s"):format(mp and (mp.Position - pos).Magnitude or -1, tostring(r:GetAttribute("Health"))))
-	end
-	say("Register: punching it")
-	local broke = false
-	local hp0 = r:GetAttribute("Health")
-	for n = 1, 30 do
+	pcall(function() local h = hum(); if h then h:UnequipTools() end end) -- empty hands, like the old working version
+	flog(("Register: attrs %s"):format((function()
+		local t = {}
+		for k, v in pairs(r:GetAttributes()) do t[#t + 1] = k .. "=" .. tostring(v) end
+		table.sort(t)
+		return table.concat(t, ",")
+	end)()))
+	local h0 = r:GetAttribute("Health")
+	local landed = false
+	-- up to three standing spots on different sides / distances: the game needs a clear swing at it
+	for i, dist in ipairs({ 2.6, 3.6, 4.6 }) do
 		check()
+		local stand = part and standNear(part, dist, r) or (pos - Vector3.new(0, 3, 0) + Vector3.new(dist, 0, 0))
+		walk(stand, ("Register: to the register (side %d)"):format(i), 75, true)
+		task.wait(0.3)
+		local mp = hrp()
 		if pin then
 			local look = Vector3.new(pos.X - pin.Position.X, 0, pos.Z - pin.Position.Z)
 			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
 		end
-		fire("hit")
-		task.wait(0.4)
-		if r:GetAttribute("TimedOut") == true or (r:GetAttribute("Health") or 1) <= 0 then
-			flog(("Register: broke after %d punches"):format(n))
-			broke = true
-			break
+		flog(("Register: side %d, %.1f st from it, Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, tostring(r:GetAttribute("Health"))))
+		for n = 1, 5 do
+			check()
+			punchKey()
+			task.wait(0.62)
+			if (r:GetAttribute("Health") or h0 or 0) < (h0 or 1e9) or r:GetAttribute("TimedOut") == true then landed = true; break end
 		end
-		-- the last run: 30 punches took only 6 of 48 health. Say what each batch does, and give up early when nothing lands
-		if n % 4 == 0 then flog(("Register: %d punches, Health=%s"):format(n, tostring(r:GetAttribute("Health")))) end
-		if n == 8 and hp0 ~= nil and r:GetAttribute("Health") == hp0 then flog("Register: 8 punches did no damage, giving up on this one"); break end
+		flog(("Register: side %d -> Health %s (was %s), landed=%s"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed)))
+		if landed then break end
 	end
-	if not broke then flog(("Register: still intact after 30 punches (Health=%s, TimedOut=%s)"):format(tostring(r:GetAttribute("Health")), tostring(r:GetAttribute("TimedOut")))) end
+	local broke = false
+	if landed then
+		say("Register: breaking it")
+		local t0 = os.clock()
+		while os.clock() - t0 < 20 and r:GetAttribute("TimedOut") ~= true and (r:GetAttribute("Health") or 1) > 0 do
+			check()
+			punchKey()
+			task.wait(0.62)
+		end
+		broke = r:GetAttribute("TimedOut") == true or (r:GetAttribute("Health") or 1) <= 0
+		flog(("Register: %s after %.1f s (Health=%s)"):format(broke and "broken" or "NOT broken", os.clock() - t0, tostring(r:GetAttribute("Health"))))
+	else
+		flog("Register: the punches do not hurt it (closed?), moving on")
+	end
 	coolMark(registerKey(r)) -- tried once: not again this server for 10 min whatever happened
-	task.wait(0.3)
-	lootDrops(broke and 4 or 1)
+	task.wait(0.6)
+	lootDrops(broke and 5 or 1)
 	enterCar()
 end
 JOBS.registers = { name = "Cash registers", run = function()
