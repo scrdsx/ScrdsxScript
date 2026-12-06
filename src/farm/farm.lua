@@ -44,10 +44,12 @@ local P = {
 	park = Vector3.new(-1211, 52, 3553), parkDepth = -24,
 }
 
+-- what the buy call is sent with: ("Bomb", "Dealer") in the old protocol; replaced by the exact arguments the game is seen sending
+local BUY_ARGS = { "Bomb", "Dealer" }
 local SAVE = "feyzi_farm.json"
 local function save()
 	pcall(function()
-		if writefile then writefile(SAVE, Http:JSONEncode({ remotes = R, ids = ID })) end
+		if writefile then writefile(SAVE, Http:JSONEncode({ remotes = R, ids = ID, buyArgs = BUY_ARGS })) end
 	end)
 end
 local function load()
@@ -56,6 +58,7 @@ local function load()
 		local d = Http:JSONDecode(readfile(SAVE))
 		for k, v in pairs(d.remotes or {}) do if type(v) == "string" then R[k] = v end end
 		for k, v in pairs(d.ids or {}) do if type(v) == "string" then ID[k] = v end end
+		if type(d.buyArgs) == "table" and #d.buyArgs > 0 then BUY_ARGS = d.buyArgs end
 	end)
 end
 
@@ -137,7 +140,14 @@ function Farm.Tap(r, ...)
 		learn("bomb", r.Name)
 	elseif typeof(a) == "Instance" and a.Name == "ElectricalBox" and n == 1 then
 		learn("box", r.Name)
-	elseif a == "Bomb" and b == "Dealer" then
+	elseif (a == "Bomb" and b == "Dealer") or (Farm.Shopping and n >= 2 and n <= 4 and type(a) == "string" and a:lower():find("bomb") and r.Name ~= R.equip) then
+		-- a shop call: remember its exact arguments (strings / numbers only) so the farm can repeat it
+		local args = {}
+		for i = 1, n do
+			local v = select(i, ...)
+			if type(v) == "string" or type(v) == "number" then args[#args + 1] = v else args = nil; break end
+		end
+		if args then BUY_ARGS = args end
 		learn("buy", r.Name)
 	elseif a == "Bomb" and n == 1 then
 		learn("equip", r.Name)
@@ -640,22 +650,191 @@ local function nearestDealer()
 	end
 	return best
 end
+-- SHOP DISCOVERY -------------------------------------------------------------------------------------------------------------
+-- 1) open the dealer and press the game's own Bomb / Buy buttons (their real click handlers): the game sends the true buy call,
+--    the learner above records its remote + arguments.
+-- 2) if the shop UI is something else: read the game's code for remote names that sit next to shop words, and try each one at the
+--    dealer, keeping the one after which a bomb really shows up in the inventory.
+local function shown(g)
+	local cur = g
+	while cur and cur:IsA("GuiObject") do
+		if not cur.Visible then return false end
+		cur = cur.Parent
+	end
+	return not (cur and cur:IsA("ScreenGui") and not cur.Enabled)
+end
+local function textOf(b)
+	local t = (b:IsA("TextButton") and b.Text) or ""
+	for _, d in ipairs(b:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then t = t .. " " .. d.Text end
+	end
+	return t:lower()
+end
+local function buttons(words)
+	local pg = lp:FindFirstChildOfClass("PlayerGui")
+	local out = {}
+	if not pg then return out end
+	for _, b in ipairs(pg:GetDescendants()) do
+		if b:IsA("GuiButton") and shown(b) then
+			local t = textOf(b)
+			for _, w in ipairs(words) do
+				if t:find(w, 1, true) then out[#out + 1] = b; break end
+			end
+		end
+	end
+	return out
+end
+local function click(b)
+	local done = false
+	if getconnections then
+		for _, ev in ipairs({ b.MouseButton1Down, b.MouseButton1Click, b.Activated, b.MouseButton1Up }) do
+			local ok, list = pcall(getconnections, ev)
+			if ok and list then
+				for _, c in ipairs(list) do pcall(function() c:Fire() end); done = true end
+			end
+		end
+	end
+	if not done then
+		pcall(function()
+			local vim = game:GetService("VirtualInputManager")
+			local p = b.AbsolutePosition + b.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+			vim:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 0)
+			task.wait(0.05)
+			vim:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 0)
+		end)
+	end
+end
+local function closeShop()
+	for _, b in ipairs(buttons({ "close", "schließen", "×", "x" })) do
+		if textOf(b):gsub("%s", "") == "x" or textOf(b):find("close", 1, true) or textOf(b):find("schlie", 1, true) or textOf(b):find("×", 1, true) then click(b) end
+	end
+end
+-- open the dealer's shop: through the interact remote when the dealer id is known, else hold E like a player
+local function openShop(d)
+	if not ID.dealer then scanIds() end
+	if ID.dealer then
+		interact(d, "dealer", "start")
+		task.wait(0.3)
+		interact(d, "dealer", "stop")
+	else
+		pcall(function()
+			local vim = game:GetService("VirtualInputManager")
+			vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+			task.wait(1.2)
+			vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+		end)
+	end
+	task.wait(0.6)
+end
+local function shopCandidates()
+	local out, seen = {}, {}
+	if type(getgc) ~= "function" or not (debug and type(debug.getconstants) == "function") then return out end
+	pcall(function()
+		local gc = getgc(false)
+		for i = 1, #gc do
+			local f = gc[i]
+			if type(f) == "function" then
+				local ok, cs = pcall(debug.getconstants, f)
+				if ok and type(cs) == "table" then
+					local guids, shop = {}, false
+					for _, c in pairs(cs) do
+						if type(c) == "string" then
+							if #c == 36 and c:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then guids[#guids + 1] = c
+							else
+								local l = c:lower()
+								if l == "dealer" or l:find("purchase") or l:find("buyitem") or l == "buy" or l:find("itemstore") or l:find("shop") then shop = true end
+							end
+						end
+					end
+					if shop then
+						for _, g in ipairs(guids) do
+							if not seen[g] and g ~= R.interact and g ~= R.bomb and g ~= R.box and g ~= R.submit then
+								seen[g] = true
+								out[#out + 1] = g
+							end
+						end
+					end
+				end
+			end
+			if i % 4000 == 0 then task.wait() end
+		end
+	end)
+	return out
+end
+local function waitBombs(before, secs)
+	local t = os.clock()
+	while os.clock() - t < secs do
+		if bombCount() > before then return true end
+		task.wait(0.1)
+	end
+	return false
+end
+-- returns true once the buy call is known (and one bomb was bought finding it)
+local function discoverBuy(d)
+	say("Dealer: finding the shop call")
+	local before = bombCount()
+	Farm.Shopping = true
+	local ok = pcall(function()
+		openShop(d)
+		for _ = 1, 2 do
+			if remote("buy") then break end
+			local items = buttons({ "bomb", "bombe" })
+			flog(("shop ui: %d bomb button(s)"):format(#items))
+			for _, b in ipairs(items) do click(b); task.wait(0.25) end
+			task.wait(0.3)
+			for _, b in ipairs(buttons({ "buy", "kaufen", "purchase" })) do click(b); task.wait(0.25) end
+			task.wait(0.8)
+		end
+	end)
+	Farm.Shopping = false
+	if ok and remote("buy") then flog("shop call learned from the game's own button: " .. R.buy); return true end
+	-- fallback: try what the code suggests, keep what really adds a bomb
+	local cands = shopCandidates()
+	flog(("shop ui gave nothing; %d candidate remote(s) from the game code"):format(#cands))
+	for _, g in ipairs(cands) do
+		check()
+		local r
+		for _, x in ipairs(RS:GetDescendants()) do if x.Name == g and x:IsA("RemoteEvent") then r = x; break end end
+		if r then
+			before = bombCount()
+			selfFire = true
+			pcall(r.FireServer, r, "Bomb", "Dealer")
+			selfFire = false
+			if waitBombs(before, 1.2) then
+				BUY_ARGS = { "Bomb", "Dealer" }
+				learn("buy", g)
+				return true
+			end
+		end
+	end
+	return waitBombs(before, 0.1) and remote("buy") ~= nil
+end
+
 JOBS.buy = { name = "Dealer · bombs", run = function(need)
-	if not remote("buy") then error("buy one bomb at a dealer by hand once so I learn the shop call", 0) end
 	local d = nearestDealer()
 	if not d then error("no dealer is loaded near you", 0) end
-	if not ID.dealer then scanIds() end
-	if not ID.dealer then error("dealer id unknown: open a dealer shop by hand once", 0) end
 	fly(ground(d.Position + d.CFrame.LookVector * 10), "Dealer")
 	leaveCar()
 	walk(ground(d.Position + d.CFrame.LookVector * 4, 6), "Dealer: walking up")
-	interact(d, "dealer", "stop")
-	task.wait(0.4)
-	local before = bombCount()
-	for _ = 1, need do fire("buy", "Bomb", "Dealer"); task.wait(0.35) end
-	interact(d, "dealer", "cancel")
-	task.wait(0.5)
-	flog(("bombs %d -> %d"):format(before, bombCount()))
+	local start = bombCount()
+	if not remote("buy") and not discoverBuy(d) then
+		closeShop()
+		error("could not find the shop call (send me the Logs tab)", 0)
+	end
+	if not ID.dealer then openShop(d) end
+	if ID.dealer then interact(d, "dealer", "stop"); task.wait(0.4) end
+	local tries = 0
+	while bombCount() - start < need and tries < need + 3 do
+		check()
+		tries = tries + 1
+		say(("Dealer: buying bombs (%d/%d)"):format(bombCount() - start, need))
+		fire("buy", table.unpack(BUY_ARGS))
+		task.wait(0.5)
+	end
+	if ID.dealer then interact(d, "dealer", "cancel") end
+	closeShop()
+	flog(("bombs %d -> %d"):format(start, bombCount()))
+	if bombCount() - start < need then notify(("Dealer: only got %d of %d bombs (money?)"):format(bombCount() - start, need), "warn") end
 	enterCar()
 end }
 
@@ -789,7 +968,7 @@ end
 
 function Farm.Known()
 	local function mark(k) return remote(k) and "✓" or "✕" end
-	return ("interact %s  bomb %s  box %s  code %s  buy %s"):format(mark("interact"), mark("bomb"), mark("box"), mark("submit"), mark("buy"))
+	return ("interact %s  bomb %s  box %s  code %s  buy %s"):format(mark("interact"), mark("bomb"), mark("box"), mark("submit"), remote("buy") and "✓" or "auto")
 end
 
 function Farm.Init()
