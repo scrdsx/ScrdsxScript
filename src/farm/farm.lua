@@ -1152,24 +1152,41 @@ end }
 -- Gives up on a pile after 2 tries so one stuck pile never holds the run; whole thing is time-boxed.
 local function lootNear(folder, label, maxSecs)
 	local t0, skip = os.clock(), {}
+	local REACH = 9 -- the game allows 10 st; one stud of margin
 	while os.clock() - t0 < (maxSecs or 40) do
 		check()
 		local r = hrp()
 		local base = pin and pin.Position or (r and r.Position)
 		if not base then error("no character", 0) end
-		local best, bd
+		local list = {}
 		for _, p in ipairs(piles(folder)) do
-			if p:GetAttribute("Enabled") == true and (skip[p] or 0) < 2 then
-				local d = (p.Position - base).Magnitude
-				if not bd or d < bd then best, bd = p, d end
+			if p:GetAttribute("Enabled") == true and (skip[p] or 0) < 2 then list[#list + 1] = p end
+		end
+		if #list == 0 then return true end
+		-- the standing spot that has the MOST enabled piles within reach: every pile position and every midpoint of two piles is a
+		-- candidate (the middle of a table of piles beats standing on one of them); ties go to the closer one
+		local cands = {}
+		for a = 1, #list do
+			cands[#cands + 1] = list[a].Position
+			for b = a + 1, #list do
+				if (list[a].Position - list[b].Position).Magnitude <= REACH * 2 then cands[#cands + 1] = (list[a].Position + list[b].Position) / 2 end
 			end
 		end
-		if not best then return true end
-		if bd > 6 then
-			walk(Vector3.new(best.Position.X, best.Position.Y - best.Size.Y / 2 - 0.2, best.Position.Z), label .. ": to the loot")
+		local best, bn, bd = nil, -1, nil
+		for _, c in ipairs(cands) do
+			local n = 0
+			for _, p in ipairs(list) do if (p.Position - c).Magnitude <= REACH then n = n + 1 end end
+			local d = (c - base).Magnitude
+			if n > bn or (n == bn and d < bd) then best, bn, bd = c, n, d end
 		end
-		say(label .. ": looting")
-		local before = anyEnabled(folder)
+		-- feet: the floor under that point (the piles lie on tables / the floor, a little above it)
+		local feetY = best.Y - 1.2
+		if bd > 3 then
+			walk(Vector3.new(best.X, feetY, best.Z), ("%s: stand in the middle of %d pile(s)"):format(label, bn))
+		end
+		say(("%s: looting %d at once"):format(label, bn))
+		local near = {}
+		for _, p in ipairs(list) do if (p.Position - best).Magnitude <= REACH then near[#near + 1] = p end end
 		if Loot.Run(true) then
 			task.wait(0.1)
 			while Loot.Busy do check(); task.wait(0.1) end
@@ -1177,7 +1194,9 @@ local function lootNear(folder, label, maxSecs)
 			task.wait(0.25)
 		end
 		task.wait(0.15)
-		if best:GetAttribute("Enabled") == true then skip[best] = (skip[best] or 0) + 1 end
+		for _, p in ipairs(near) do
+			if p:GetAttribute("Enabled") == true then skip[p] = (skip[p] or 0) + 1 end
+		end
 	end
 	return not anyEnabled(folder)
 end
