@@ -31,7 +31,7 @@ local R = {
 	interact = "cf383dd6-44a2-45fa-9c3c-a98d7bfc3d0b", -- (part, kindId, "start" | "stop" | "cancel")
 	bomb = "e35f3474-9e22-4fe4-9f0a-48a303241bf1",     -- (bombTool, Vector3 target)
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
-	detonate = nil,                                    -- learned when you detonate by hand while the farm is trying
+	detonate = "efc5458a-5fcf-4ffd-a2fd-982a39e06347", -- (): the Q key; seen 0.15 s after Q, ~2 s before the club opened
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
 	code = "97e00e27-b844-4234-90e0-ebbe17230213",     -- (SafeKeypad model, digits typed so far): "6", "69", "697", "6977"
 	sell = "01984919-e615-45c8-af2a-7616588a51f9",     -- (itemName, "Dealer"): sells that item stack, from the car next to a dealer
@@ -824,8 +824,11 @@ end
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
 -- detonates and waits for `opened()` again.
 local function detonate(opened, label)
+	-- the recorded run: throw, Q ~0.1 s later (remote efc5458a, no arguments), opened ~2 s after that
+	task.wait(0.15)
+	fire("detonate", table.unpack(DETONATE_ARGS))
 	local t = os.clock()
-	while os.clock() - t < 1.2 do check(); if opened() then return true end; task.wait(0.1) end
+	while os.clock() - t < 3 do check(); if opened() then return true end; task.wait(0.1) end
 	local ctrl = findInv()
 	for attempt = 1, 3 do
 		check()
@@ -1545,13 +1548,37 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 	if stop and stop.slide then slideCar(ground(stop.land, 6) + Vector3.new(0, 1, 0)) end
 end }
 
+-- the recorded park: land on the street, stand up (Sit = false), the car is moved down to ~-20 within 0.1 s, then you sit in it
+-- again and the weld pulls you under the map with it; after that the car just stays there (zero velocity every frame).
+-- Doing it in this order is what puts YOU under the map instead of leaving you on the street over a car that is below.
 local function park()
 	if not seated() then enterCar() end
 	local spot = ground(P.park, 20)
 	fly(spot, "Park")
-	say("parked under the map: wait out the wanted level, press Stop when you want out")
-	local m = car()
-	holdCar = CFrame.new(Vector3.new(spot.X, P.parkDepth, spot.Z)) * levelYaw(m:GetPivot())
+	local m, h = car(), hum()
+	local st = seat()
+	if not (m and h and st) then error("park: no car / seat", 0) end
+	say("going under the map")
+	local rot = levelYaw(m:GetPivot())
+	local under = CFrame.new(Vector3.new(spot.X, P.parkDepth, spot.Z)) * rot
+	h.Sit = false
+	task.wait(0.05)
+	holdCar = under
+	task.wait(0.15)
+	for _ = 1, 6 do
+		if seated() then break end
+		pcall(function() st:Sit(h) end)
+		interact(st, "seat", "start")
+		task.wait(0.15)
+		interact(st, "seat", "stop")
+		task.wait(0.15)
+	end
+	if not seated() then
+		holdCar = CFrame.new(Vector3.new(spot.X, spot.Y + 2, spot.Z)) * rot
+		error("could not sit back in the car under the map", 0)
+	end
+	holdCar = under
+	say("under the map: wait out the wanted level, press Stop when you want out")
 	O.Path({}, nil)
 end
 
