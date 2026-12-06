@@ -142,6 +142,7 @@ local function describe(v)
 	return typeof(v) .. ":" .. tostring(v)
 end
 local function onFire(remote, ...)
+	if Loot.Tap then pcall(Loot.Tap, remote, ...) end -- the autofarm learns its remotes from the same hook
 	local a = { ... }
 	local p, id, mode = a[1], a[2], a[3]
 	if typeof(p) == "Instance" and type(id) == "string" and mode == "start" then
@@ -192,6 +193,17 @@ local function fire(part, id, mode)
 	local ok, err = pcall(function() r:FireServer(part, id, mode) end)
 	if not ok then log("FireServer failed: " .. tostring(err)) end
 	return ok
+end
+
+-- shared with the autofarm: the pickup / interact remote and the ids learned for each kind
+function Loot.Fire(part, id, mode) return fire(part, id, mode) end
+function Loot.Remote() return interact() end
+function Loot.Ids() return ACT end
+function Loot.EnsureHook() installHook() end
+-- the autofarm hands over what it knows (the interact remote it found, the pickup ids it recorded) unless the loot learned better itself
+function Loot.Seed(remote, ids)
+	if remote and not (cache and cache.Parent) then cache = remote; INTERACT = remote.Name end
+	if ids and not Loot.Learned then for k, v in pairs(ids) do ACT[k] = v end end
 end
 
 local function root()

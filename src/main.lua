@@ -42,7 +42,7 @@ local ctx = {
 }
 
 -- TABS (order = order in the sidebar) -------------------------------------------------------------------------------------------
-for _, name in ipairs({ "aim", "visuals", "chams", "crosshair", "skins", "vehicle", "police", "player", "shaders", "utility" }) do
+for _, name in ipairs({ "aim", "visuals", "chams", "crosshair", "skins", "vehicle", "police", "player", "farm", "shaders", "utility" }) do
 	local t = os.clock()
 	safe("tab " .. name, function() __import("tabs/" .. name)(ctx) end)
 	Log.Add("info", "ui", ("tab %s built in %d ms"):format(name, math.floor((os.clock() - t) * 1000)), true)
@@ -53,7 +53,7 @@ local configs = __import("tabs/configs")(ctx)
 -- every feature module, for unload (each one puts back what it changed)
 local FEATURES = {
 	"vehicle/vehicle", "vehicle/maybach", "vehicle/fly", "vehicle/anticrash", "vehicle/antiflat", "vehicle/speed", "vehicle/repair", "police/radar",
-	"drive/autonpc", "player/player", "player/world", "player/loot", "player/hop",
+	"drive/autonpc", "player/player", "player/world", "player/loot", "player/hop", "farm/farm",
 	"visuals/esp", "visuals/shops", "visuals/route", "visuals/lootesp", "visuals/chams", "visuals/skins", "visuals/shaders",
 	"combat/aim", "combat/crosshair", "client/utility", "client/fps",
 }
