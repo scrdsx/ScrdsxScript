@@ -870,12 +870,12 @@ end
 -- detonates and waits for `opened()` again.
 local function detonate(opened, label)
 	-- the recorded run: throw, Q ~0.1 s later (remote efc5458a, no arguments), opened ~2 s after that
-	task.wait(0.15)
-	fire("detonate", table.unpack(DETONATE_ARGS))
+	-- throwBomb already sent the detonate call; the blast comes ~2 s later, so wait for it and only then try again (a second
+	-- call while the first is still counting down is what made explosions land on top of you)
 	local t = os.clock()
-	while os.clock() - t < 3 do check(); if opened() then return true end; task.wait(0.1) end
+	while os.clock() - t < 6 do check(); if opened() then return true end; task.wait(0.1) end
 	local ctrl = findInv()
-	for attempt = 1, 3 do
+	for attempt = 1, 2 do
 		check()
 		say(label .. ": detonating")
 		local ok1, e1 = false, nil
@@ -889,7 +889,7 @@ local function detonate(opened, label)
 		Farm.LearnDetonate = true -- if you detonate by hand now, the call is learned
 		flog(("%s: detonate attempt %d (controller %s%s)"):format(label, attempt, tostring(ok1), e1 and (": " .. tostring(e1)) or ""))
 		t = os.clock()
-		while os.clock() - t < 2 do check(); if opened() then return true end; task.wait(0.1) end
+		while os.clock() - t < 4 do check(); if opened() then return true end; task.wait(0.1) end
 	end
 	return opened()
 end
@@ -1090,7 +1090,7 @@ local ROUTE = {
 	bankCar = V(-1206.2, 57.3, 3122.2),
 	-- straight from the roof to the bomb spot (the walk goes through walls); the recorded way round the outside is not needed
 	bankIn = { { V(-1243.1, 7.7, 3143.3) } },
-	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3165.4),
+	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1210.6, 59.7, 3122.5), -- the roof, 69 st from the bomb (22 st killed you)
 	-- loot stops (each picks up everything within 10 st), the two punch spots, and what is looted after each door
 	bankVaultLoot = { V(-1243.6, 7.8, 3136.8), V(-1244.0, 7.7, 3130.4), V(-1247.3, 7.7, 3125.0), V(-1250.0, 7.7, 3120.7) },
 	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
