@@ -163,6 +163,7 @@ end
 -- passive learner (called from the loot module's FireServer hook for every call the game makes)
 local zeroArg = {} -- recent zero-argument calls, to find the keypad-code remote when a safe opens
 function Farm.Tap(r, ...)
+	if r.Name == R.hit then Farm.HitSeen = os.clock() end -- the game fires this itself after a real swing
 	if selfFire or Loot.Busy then return end -- our own calls and the quick loot's teach nothing
 	local n = select("#", ...)
 	local a, b, c = ...
@@ -1585,13 +1586,45 @@ end
 -- the game punches with the F key: its own handler plays the swing and only then tells the server, and the server only damages things for a
 -- real swing (found with punch_probe in v0.16.5; a bare "hit" remote call does nothing: 8 punches, Health 48 -> 48 in the 1.8.1 run)
 local VIM = game:GetService("VirtualInputManager")
+-- Which input really reaches the game's punch code is not known for sure (the F key worked in v0.16.5; in 1.8.5 14 F presses sent NO hit
+-- call at all, so the doors stayed shut). Each method is tried until the game itself fires its hit remote (the hook in Farm.Tap sees it),
+-- and the one that worked is used from then on.
+local punchMode
+local function punchMethods()
+	local function viewport()
+		local cam = workspace.CurrentCamera
+		return cam and cam.ViewportSize or Vector2.new(1280, 720)
+	end
+	return {
+		function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game); task.wait(0.06); VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end,
+		function()
+			local v = viewport()
+			VIM:SendMouseButtonEvent(v.X * 0.3, v.Y * 0.45, 0, true, game, 0); task.wait(0.06); VIM:SendMouseButtonEvent(v.X * 0.3, v.Y * 0.45, 0, false, game, 0)
+		end,
+		function() if mouse1click then mouse1click() else error("no mouse1click") end end,
+		function() VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game); task.wait(0.06); VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game) end,
+	}
+end
+local METHOD_NAMES = { "F key", "mouse click", "mouse1click", "E key" }
 local function punchKey()
-	local ok = pcall(function()
-		VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-		task.wait(0.06)
-		VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-	end)
-	if not ok then fire("hit") end
+	local methods = punchMethods()
+	local order = {}
+	if punchMode then order[1] = punchMode end
+	for i = 1, #methods do if i ~= punchMode then order[#order + 1] = i end end
+	for k, i in ipairs(order) do
+		local t = os.clock()
+		local ok, err = pcall(methods[i])
+		if not ok then flog(("punch via %s failed: %s"):format(METHOD_NAMES[i], tostring(err))) end
+		local w = os.clock()
+		while os.clock() - w < 0.5 and (Farm.HitSeen or 0) < t do task.wait(0.05) end
+		if (Farm.HitSeen or 0) >= t then
+			if punchMode ~= i then punchMode = i; flog(("punch works via: %s (the game fired its hit call)"):format(METHOD_NAMES[i])) end
+			return true
+		end
+		if punchMode == i then punchMode = nil end -- it stopped working: probe again next time
+	end
+	if not Farm.NoPunchLogged then Farm.NoPunchLogged = true; flog("NO input reached the game's punch (it never fired its hit call): punches are not landing") end
+	return false
 end
 -- punch the bank's "Destroyable Door" nearest to `spot` until it reports Opened (measured: 5-7 punches ~0.5 s apart)
 local function punchDoor(bank, spot, label)
