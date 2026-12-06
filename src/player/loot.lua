@@ -237,15 +237,26 @@ local function candidates(h)
 	return list, near
 end
 
+-- hold every pickup until the SERVER takes it: the spy run showed gold is done after ~2.5 s but money piles need longer (the other script's
+-- money start at 17.83 s and stop at 20.31 s did nothing, the pile only went away after ~4.5 s of holding in total). Releasing early cancels
+-- the progress, which looked like pressing E over and over. So: hold at least 2.52 s, then keep holding while any money/item pile is still
+-- enabled, up to MAX_HOLD, and only then send "stop" (the game's own release).
+local MAX_HOLD = 5.5
 local function hold(items)
 	for _, it in ipairs(items) do fire(it.part, it.id, "start") end
 	local t = os.clock()
-	while os.clock() - t < 2.52 do
+	while true do
 		if Loot.Cancel then
 			for _, it in ipairs(items) do fire(it.part, it.id, "cancel") end
 			return false
 		end
-		task.wait(0.1)
+		local el = os.clock() - t
+		local pending = 0
+		for _, it in ipairs(items) do
+			if (it.id == ACT.money or it.id == ACT.item) and it.part.Parent and it.part:GetAttribute("Enabled") == true then pending = pending + 1 end
+		end
+		if el >= MAX_HOLD or (el >= 2.52 and pending == 0) then break end
+		task.wait(0.05)
 	end
 	for _, it in ipairs(items) do fire(it.part, it.id, "stop") end
 	return true
