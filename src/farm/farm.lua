@@ -31,6 +31,7 @@ local R = {
 	interact = "cf383dd6-44a2-45fa-9c3c-a98d7bfc3d0b", -- (part, kindId, "start" | "stop" | "cancel")
 	bomb = "e35f3474-9e22-4fe4-9f0a-48a303241bf1",     -- (bombTool, Vector3 target)
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
+	detonate = nil,                                    -- learned when you detonate by hand while the farm is trying
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
 	code = "97e00e27-b844-4234-90e0-ebbe17230213",     -- (SafeKeypad model, digits typed so far): "6", "69", "697", "6977"
 	sell = "01984919-e615-45c8-af2a-7616588a51f9",     -- (itemName, "Dealer"): sells that item stack, from the car next to a dealer
@@ -49,6 +50,7 @@ local P = {
 
 -- what the buy call is sent with: ("Bomb", "Dealer") in the old protocol; replaced by the exact arguments the game is seen sending
 local BUY_ARGS = { "Bomb", "Dealer" }
+local DETONATE_ARGS = {}
 local SAVE = "feyzi_farm.json"
 local function save()
 	pcall(function()
@@ -140,6 +142,20 @@ function Farm.Tap(r, ...)
 	if selfFire or Loot.Busy then return end -- our own calls and the quick loot's teach nothing
 	local n = select("#", ...)
 	local a, b, c = ...
+	if Farm.LearnDetonate and r.Name ~= R.interact and r.Name ~= R.bomb and r.Name ~= R.hit and r.Name ~= R.code and r.Name ~= R.submit then
+		local okArgs = n <= 2
+		for i = 1, n do
+			local v = select(i, ...)
+			if not (typeof(v) == "Instance" or typeof(v) == "Vector3" or v == nil or type(v) == "string") then okArgs = false end
+		end
+		if okArgs then
+			Farm.LearnDetonate = false
+			DETONATE_ARGS = n > 0 and { ... } or {}
+			learn("detonate", r.Name)
+			flog(("learned detonate args: %d"):format(n))
+			return
+		end
+	end
 	if n == 0 then
 		zeroArg[#zeroArg + 1] = { name = r.Name, t = os.clock() }
 		if #zeroArg > 8 then table.remove(zeroArg, 1) end
@@ -672,27 +688,41 @@ local function bombCount()
 end
 -- the game's inventory controller: the table in memory that has an equipTool function
 local invCtrl
+local invAll = {}
+local function vim_tostr(t) local o = {} for i, v in ipairs(t) do o[#o + 1] = tostring(v) end return o end
 findInv = function()
 	if invCtrl then return invCtrl end
 	if type(getgc) ~= "function" then return nil end
 	pcall(function()
 		local gc = getgc(true)
+		local best, bestScore
+		invAll = {}
 		for i = 1, #gc do
 			local t = gc[i]
 			if type(t) == "table" then
-				local ok, f = pcall(rawget, t, "equipTool")
-				if ok and type(f) == "function" then invCtrl = t; break end
+				local ok, f = pcall(function() return t.equipTool end)
+				if ok and type(f) == "function" then
+					-- the class table holds only functions; the live object also holds data (bindables, state): prefer that
+					local score = 0
+					for k, v in pairs(t) do if type(v) ~= "function" then score = score + 1 end end
+					invAll[#invAll + 1] = t
+					if not bestScore or score > bestScore then best, bestScore = t, score end
+				end
 			end
 			if i % 5000 == 0 then task.wait() end
 		end
+		invCtrl = best
+		if best then
+			local fns, data = {}, {}
+			for k, v in pairs(best) do if type(v) == "function" then fns[#fns + 1] = tostring(k) else data[#data + 1] = tostring(k) end end
+			flog(("inventory controller: %d table(s) found, using one with %d data field(s): %s | functions: %s"):format(#invAll, #data, table.concat(data, ","), table.concat(fns, ",")))
+			if debug and debug.getconstants and type(best.detonateBombs) == "function" then
+				pcall(function() flog("detonateBombs constants: " .. table.concat(vim_tostr(debug.getconstants(best.detonateBombs)), ", ")) end)
+			end
+		else
+			flog("inventory controller NOT found")
+		end
 	end)
-	if invCtrl then
-		local names = {}
-		for k, v in pairs(invCtrl) do if type(v) == "function" then names[#names + 1] = tostring(k) end end
-		flog("inventory controller found: " .. table.concat(names, ", "))
-	else
-		flog("inventory controller NOT found")
-	end
 	return invCtrl
 end
 local function heldBomb()
@@ -801,11 +831,14 @@ local function detonate(opened, label)
 		check()
 		say(label .. ": detonating")
 		local ok1, e1 = false, nil
-		if ctrl and type(ctrl.detonateBombs) == "function" then
-			ok1, e1 = pcall(ctrl.detonateBombs, ctrl)
-			if not ok1 then ok1, e1 = pcall(ctrl.detonateBombs) end
+		for _, c in ipairs(#invAll > 0 and invAll or { ctrl }) do
+			if type(c) == "table" and type(c.detonateBombs) == "function" then
+				ok1, e1 = pcall(c.detonateBombs, c)
+				if ok1 then break end
+			end
 		end
-		if remote("detonate") then fire("detonate") end
+		if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
+		Farm.LearnDetonate = true -- if you detonate by hand now, the call is learned
 		flog(("%s: detonate attempt %d (controller %s%s)"):format(label, attempt, tostring(ok1), e1 and (": " .. tostring(e1)) or ""))
 		t = os.clock()
 		while os.clock() - t < 2 do check(); if opened() then return true end; task.wait(0.1) end
@@ -1076,49 +1109,70 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 	enterCar()
 	if #errs > 0 then error(table.concat(errs, "; "), 0) end
 end }
--- quick-loot everything within reach of a recorded loot stop (root position)
-local function lootAt(points, folder, label)
-	for i, p in ipairs(points) do
+-- loot `folder` pile by pile: nearest enabled pile first, stand ON it (the pickup reaches 10 st), quick-loot, repeat.
+-- Gives up on a pile after 2 tries so one stuck pile never holds the run; whole thing is time-boxed.
+local function lootNear(folder, label, maxSecs)
+	local t0, skip = os.clock(), {}
+	while os.clock() - t0 < (maxSecs or 40) do
 		check()
-		walk(p - Vector3.new(0, 3, 0), ("%s: loot stop %d/%d"):format(label, i, #points))
-		for _ = 1, 3 do
-			local near = false
-			for _, pile in ipairs(piles(folder)) do
-				if pile:GetAttribute("Enabled") == true and (pile.Position - p).Magnitude < 10 then near = true; break end
-			end
-			if not near then break end
-			if Loot.Run(true) then
-				task.wait(0.1)
-				while Loot.Busy do check(); task.wait(0.1) end
-			else
-				task.wait(0.3)
+		local r = hrp()
+		local base = pin and pin.Position or (r and r.Position)
+		if not base then error("no character", 0) end
+		local best, bd
+		for _, p in ipairs(piles(folder)) do
+			if p:GetAttribute("Enabled") == true and (skip[p] or 0) < 2 then
+				local d = (p.Position - base).Magnitude
+				if not bd or d < bd then best, bd = p, d end
 			end
 		end
+		if not best then return true end
+		if bd > 6 then
+			walk(Vector3.new(best.Position.X, best.Position.Y - best.Size.Y / 2 - 0.2, best.Position.Z), label .. ": to the loot")
+		end
+		say(label .. ": looting")
+		local before = anyEnabled(folder)
+		if Loot.Run(true) then
+			task.wait(0.1)
+			while Loot.Busy do check(); task.wait(0.1) end
+		else
+			task.wait(0.25)
+		end
+		task.wait(0.15)
+		if best:GetAttribute("Enabled") == true then skip[best] = (skip[best] or 0) + 1 end
 	end
+	return not anyEnabled(folder)
 end
 -- punch the bank's "Destroyable Door" nearest to `spot` until it reports Opened (measured: 5-7 punches ~0.5 s apart)
 local function punchDoor(bank, spot, label)
-	local door, dd
+	local door, dd, center
 	for _, d in ipairs(bank:GetDescendants()) do
 		if d.Name == "Destroyable Door" then
-			local ok, cf = pcall(function() return d:IsA("Model") and d:GetPivot() or (d:IsA("BasePart") and d.CFrame) end)
+			local ok, cf = pcall(function()
+				if d:IsA("Model") then return (d:GetBoundingBox()) end
+				if d:IsA("BasePart") then return d.CFrame end
+			end)
 			if ok and cf then
 				local dist = (cf.Position - spot).Magnitude
-				if not dd or dist < dd then door, dd = d, dist end
+				if not dd or dist < dd then door, dd, center = d, dist, cf.Position end
 			end
 		end
 	end
-	walk(spot - Vector3.new(0, 3, 0), label .. ": to the door")
-	if not door then flog(label .. ": door not found, punching anyway"); end
 	if door and door:GetAttribute("Opened") == true then return true end
-	if door then
-		local at = (door:IsA("Model") and door:GetPivot() or door.CFrame).Position
-		local face = Vector3.new(at.X - spot.X, 0, at.Z - spot.Z)
-		if face.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + face.Unit) end
+	-- stand 3.5 studs from the door centre on the side the recorded spot is on, at the recorded floor height
+	local stand = spot
+	if center then
+		local flat = Vector3.new(spot.X - center.X, 0, spot.Z - center.Z)
+		if flat.Magnitude > 0.5 then stand = Vector3.new(center.X, spot.Y, center.Z) + flat.Unit * 3.5 end
 	end
+	walk(stand - Vector3.new(0, 3, 0), label .. ": to the door")
+	if not door then flog(label .. ": door not found, punching anyway") end
 	say(label .. ": breaking the door")
 	for n = 1, 16 do
 		check()
+		if center and pin then
+			local look = Vector3.new(center.X - pin.Position.X, 0, center.Z - pin.Position.Z)
+			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
+		end
 		fire("hit")
 		task.wait(0.5)
 		if door and door:GetAttribute("Opened") == true then flog(("%s: door open after %d punches"):format(label, n)); return true end
@@ -1152,14 +1206,12 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	end
 	if not errMsg then
 		waitLoot(bank, 6)
-		lootAt(ROUTE.bankVaultLoot, bank, "Bank vault")
+		lootNear(bank, "Bank", 30)
 		local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
-		if open1 then lootAt(ROUTE.bankDoor1Loot, bank, "Bank door 1") end
+		if open1 then lootNear(bank, "Bank door 1", 25) end
 		walk(ROUTE.bankDoor1Back - Vector3.new(0, 3, 0))
 		local open2 = punchDoor(bank, ROUTE.bankDoor2, "Bank door 2")
-		if open2 then lootAt(ROUTE.bankDoor2Loot, bank, "Bank door 2") end
-		-- anything a stop missed; only when both doors are open, or it would keep trying piles behind a shut door
-		if open1 and open2 and anyEnabled(bank) then lootAll(bank, "Bank") end
+		if open2 then lootNear(bank, "Bank door 2", 30) end
 		if not (open1 and open2) then notify("Bank: a door would not break, its room was skipped", "warn") end
 	end
 	route(ROUTE.bankOut, "Bank: back to the car")

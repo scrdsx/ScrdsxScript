@@ -28,8 +28,15 @@ local _writefile, _makefolder, _isfolder, _setclipboard = writefile, makefolder,
 local _hookmetamethod, _newcclosure, _checkcaller, _getnamecallmethod = hookmetamethod, newcclosure or function(f) return f end, checkcaller, getnamecallmethod
 local _getgc = getgc
 
-local DIR = "script_spy"
-pcall(function() if _makefolder and not (_isfolder and _isfolder(DIR)) then _makefolder(DIR) end end)
+-- every run gets its own folder (script_spy/run_MMDD_HHMMSS) so a second run never overwrites the first
+local ROOT = "script_spy"
+local DIR = ROOT .. "/run_" .. os.date("%m%d_%H%M%S")
+pcall(function()
+	if _makefolder then
+		if not (_isfolder and _isfolder(ROOT)) then _makefolder(ROOT) end
+		_makefolder(DIR)
+	end
+end)
 
 local T0 = os.clock()
 local out, conns, active, finished = {}, {}, true, false
@@ -517,10 +524,19 @@ env.ScriptSpy = { Finish = finish }
 -- saved every 10 s too, so a crash or a kick does not lose the run
 task.spawn(function() while active do task.wait(10); if active then save("running") end end end)
 
+-- YOUR inputs too: pressing something by hand (detonating a bomb, a hotbar key, E on a pile) shows up next to the remote it fires
+conn(UIS.InputBegan:Connect(function(i, gp)
+	if i.UserInputType == Enum.UserInputType.Keyboard then log(("INPUT key down %s%s"):format(i.KeyCode.Name, gp and " (gui)" or ""))
+	elseif i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then log(("INPUT %s down"):format(i.UserInputType.Name)) end
+end))
+conn(UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Keyboard then log("INPUT key up " .. i.KeyCode.Name)
+	elseif i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then log(("INPUT %s up"):format(i.UserInputType.Name)) end
+end))
 conn(UIS.InputBegan:Connect(function(i, gp)
 	if i.KeyCode == Enum.KeyCode.End then finish("End pressed")
 	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed") end
 end))
-task.delay(1200, function() finish("20 minute limit") end)
+task.delay(1800, function() finish("30 minute limit") end)
 print("[spy] recording everything. Now run the other script. Stops after bank + jeweler + club (+45 s), or press End / ;")
 log("recording started")
