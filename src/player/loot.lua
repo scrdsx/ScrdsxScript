@@ -213,11 +213,12 @@ end
 
 local function candidates(h)
 	local list, near = {}, nil
+	local reach = Loot.Reach or REACH -- the autofarm widens it at the bank: the other script fires on EVERY pile of the room from one spot
 	local function add(d, id)
 		if d:IsA("BasePart") then
 			local dd = (d.Position - h.Position).Magnitude
 			if not near or dd < near then near = dd end
-			if dd <= REACH then list[#list + 1] = { part = d, id = id } end
+			if dd <= reach then list[#list + 1] = { part = d, id = id, d = dd } end
 		end
 	end
 	for _, d in ipairs(CS:GetTagged("Money Collect Interactable")) do
@@ -253,7 +254,8 @@ local function hold(items)
 		local el = os.clock() - t
 		local pending = 0
 		for _, it in ipairs(items) do
-			if (it.id == ACT.money or it.id == ACT.item) and it.part.Parent and it.part:GetAttribute("Enabled") == true then pending = pending + 1 end
+			-- only the piles that can really be taken (<= 10 st) hold the round up; the far ones just ride along
+			if (it.id == ACT.money or it.id == ACT.item) and (it.d or 0) <= 10 and it.part.Parent and it.part:GetAttribute("Enabled") == true then pending = pending + 1 end
 		end
 		if el >= MAX_HOLD or (el >= 2.52 and pending == 0) then break end
 		task.wait(0.05)
@@ -314,7 +316,7 @@ function Loot.Run(quiet)
 	task.spawn(function()
 		local got = 0
 		local ok, err = pcall(function()
-			for _ = 1, 3 do
+			for _ = 1, (Loot.MaxRounds or 3) do
 				local hh = root()
 				if not hh or Loot.Cancel then break end
 				local l = candidates(hh)

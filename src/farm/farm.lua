@@ -528,7 +528,23 @@ local function fly(dest, label)
 	local y = from.Y
 	while y < top do
 		check()
-		if not seated() then holdCar = nil; error("thrown out of the car during the climb", 0) end
+		if not seated() then
+			-- shaken out of the seat by a big step: put the car right under the falling character and sit back in, then carry on
+			local st, h = seat(), hum()
+			for _ = 1, 14 do
+				local r = hrp()
+				if seated() or not (r and st and h) then break end
+				holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+				task.wait(0.05)
+				pcall(function() st:Sit(h) end)
+				interact(st, "seat", "start")
+				task.wait(0.05)
+				interact(st, "seat", "stop")
+			end
+			flog(("climb: thrown out at y %.0f, re-seated: %s"):format(y, tostring(seated())))
+			if not seated() then holdCar = nil; error("thrown out of the car during the climb", 0) end
+			from = Vector3.new(hrp().Position.X, from.Y, hrp().Position.Z)
+		end
 		y = math.min(top, y + math.max(Farm.Step, 50))
 		holdCar = CFrame.new(Vector3.new(from.X, y, from.Z)) * rot
 		task.wait(0.1)
@@ -738,20 +754,26 @@ local function waitLoot(folder, timeout)
 end
 -- collect every enabled pile of `folder`: stand at the nearest one, quick-loot everything in reach, repeat
 -- pick up from where you stand (no walking to piles): rounds of the quick loot until nothing is left in reach or the time is up
-local function lootHere(folder, label, secs)
+local function lootHere(folder, label, secs, wide)
+	-- wide (the bank): like the other script, start EVERY pile of the room at once, one round per call; only piles within 10 st can finish
+	if wide then Loot.Reach, Loot.MaxRounds = 60, 1 end
 	local t = os.clock()
-	while os.clock() - t < secs do
-		check()
-		if not anyEnabled(folder) then return end
-		say(label .. ": looting from here")
-		local ok = Loot.Run(true)
-		if ok then
-			task.wait(0.1)
-			while Loot.Busy do check(); task.wait(0.1) end
-		else
-			task.wait(0.4)
+	local ok, err = pcall(function()
+		while os.clock() - t < secs do
+			check()
+			if not anyEnabled(folder) then return end
+			say(label .. ": looting from here")
+			local ran = Loot.Run(true)
+			if ran then
+				task.wait(0.1)
+				while Loot.Busy do check(); task.wait(0.1) end
+			else
+				task.wait(0.4)
+			end
 		end
-	end
+	end)
+	Loot.Reach, Loot.MaxRounds = nil, nil
+	if not ok then error(err, 0) end
 end
 local function lootAll(folder, label)
 	local t, tries = os.clock(), 0
@@ -1368,7 +1390,8 @@ local ROUTE = {
 		{ V(-1781.2, 45.2, 3054.8) }, { V(-1781.5, 45.2, 3037.0) }, { V(-1783.5, 45.2, 3035.1) }, { V(-1839.2, 45.2, 3019.0) }, { V(-1840.5, 21.4, 3018.8) },
 		{ V(-1844.1, 6.5, 3012.7) }, { V(-1787.7, 11.1, 3011.8) }, { V(-1752.9, 11.0, 3014.4), sit = CLUB_CHAIR }, { V(-1744.3, 11.0, 3015.0) },
 	},
-	clubBomb = V(-1742.5, 8.1, 3010.3), clubCover = V(-1744.1, 11.1, 3050.0), clubLoot = V(-1744.1, 11.1, 3013.0),
+	clubBomb = V(-1743.0, 2.0, 3011.5), -- the target of THEIR club throw (spy run, 45.04 s): ground level, 3.7 st in front of the thrower; 8.1 was rejected three runs in a row
+	 clubCover = V(-1744.1, 11.1, 3050.0), clubLoot = V(-1744.1, 11.1, 3013.0),
 	clubOut = {
 		{ V(-1744.0, 11.0, 3015.1) }, { V(-1765.6, 11.1, 3013.4), sit = CLUB_CHAIR }, { V(-1787.0, 11.1, 3011.8) }, { V(-1844.3, 5.4, 3012.2) },
 		{ V(-1840.5, 21.6, 3018.8) }, { V(-1839.4, 45.0, 3018.9) }, { V(-1782.4, 45.2, 3035.5) }, { V(-1781.2, 45.2, 3053.4) },
@@ -1613,12 +1636,12 @@ JOBS.bank = { name = "Bank · vault", run = function()
 		-- (blast -> in the car) took them 17 s; the police arrive while you stand in the bank, so it is time-boxed the same way
 		local tBlast = os.clock()
 		route(ROUTE.bankLootIn, "Bank: to the loot (their route)", 75, true)
-		lootHere(bank, "Bank", 5.7) -- they stood here 5.7 s (17.04-22.76 s of the spy run)
+		lootHere(bank, "Bank", 5.7, true) -- they stood here 5.7 s (17.04-22.76 s of the spy run)
 		-- then their second stop at the first door (22.76-23.4 s), back to the vault end (23.4-23.6 s), and out along the corridor
 		route(ROUTE.bankLoot2, "Bank: second loot stop (their route)", 75, true)
-		lootHere(bank, "Bank", 2.2)
+		lootHere(bank, "Bank", 2.2, true)
 		route(ROUTE.bankLoot3, "Bank: third loot stop (their route)", 75, true)
-		lootHere(bank, "Bank", 1.6)
+		lootHere(bank, "Bank", 1.6, true)
 		if os.clock() - tBlast < 20 then
 			route(ROUTE.bankLootOut, "Bank: out of the vault (their route)", 75, true)
 		end
