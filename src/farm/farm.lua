@@ -480,6 +480,7 @@ local function fly(dest, label)
 	local y = from.Y
 	while y < top do
 		check()
+		if not seated() then holdCar = nil; error("thrown out of the car during the climb", 0) end
 		y = math.min(top, y + math.max(Farm.Step, 50))
 		holdCar = CFrame.new(Vector3.new(from.X, y, from.Z)) * rot
 		task.wait(0.1)
@@ -501,6 +502,13 @@ local function fly(dest, label)
 	for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
 	task.wait(0.2)
 	O.Clear()
+	do
+		local r = hrp()
+		local sp = seat()
+		local gap = (r and sp) and (r.Position - sp.Position).Magnitude or -1
+		flog(("landed: seated=%s, %.0f st between you and the seat"):format(tostring(seated()), gap))
+		if not seated() then error(("not in the car after the flight (%.0f st from the seat)"):format(gap), 0) end
+	end
 end
 
 -- on foot ----------------------------------------------------------------------------------------------------------------------
@@ -529,6 +537,7 @@ local function walk(to, label)
 	local dist = (goal - from).Magnitude
 	O.Tracer(goal)
 	if label then say(label) end
+	if dist > 150 then flog(("long walk: %.0f st from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f)"):format(dist, from.X, from.Y, from.Z, goal.X, goal.Y, goal.Z)) end
 	local t0, dur = os.clock(), dist / math.max(Farm.FootSpeed, 1)
 	local face = Vector3.new(goal.X - from.X, 0, goal.Z - from.Z)
 	local rot = face.Magnitude > 0.1 and CFrame.lookAt(Vector3.zero, face.Unit) or (pin and pin.Rotation or CFrame.identity)
