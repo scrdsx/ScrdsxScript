@@ -885,7 +885,8 @@ conn(UIS.InputEnded:Connect(function(i)
 end))
 conn(UIS.InputBegan:Connect(function(i, gp)
 	if i.KeyCode == Enum.KeyCode.End then finish("End pressed")
-	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed") end
+	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed")
+	elseif i.KeyCode == Enum.KeyCode.RightControl then finish("Right Ctrl pressed") end
 end))
 task.delay(7200, function() finish("2 hour limit") end)
 print("[spy] v3 recording everything (positions, facing, nearest targets, requests, animations). Leave it on; press End or ; to finish.")
