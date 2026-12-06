@@ -113,6 +113,7 @@ end
 local function kindOf(p)
 	if typeof(p) ~= "Instance" then return nil end
 	if p.Name == "DriveSeat" then return "seat" end
+	if p:FindFirstAncestor("ElectricalBox") then return "box" end
 	if p.Parent and p.Parent.Name == "SafeKeypad" then return "keypad" end
 	if p:IsA("Seat") and p:FindFirstAncestor("Office") then return "chair" end
 	if p:GetAttribute("ItemStore") == "Dealer" then return "dealer" end
@@ -782,6 +783,28 @@ local function throwBomb(at, label)
 	task.wait(0.2)
 	pcall(function() hum():UnequipTools() end)
 end
+-- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
+-- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
+-- detonates and waits for `opened()` again.
+local function detonate(opened, label)
+	local t = os.clock()
+	while os.clock() - t < 1.2 do check(); if opened() then return true end; task.wait(0.1) end
+	local ctrl = findInv()
+	for attempt = 1, 3 do
+		check()
+		say(label .. ": detonating")
+		local ok1, e1 = false, nil
+		if ctrl and type(ctrl.detonateBombs) == "function" then
+			ok1, e1 = pcall(ctrl.detonateBombs, ctrl)
+			if not ok1 then ok1, e1 = pcall(ctrl.detonateBombs) end
+		end
+		if remote("detonate") then fire("detonate") end
+		flog(("%s: detonate attempt %d (controller %s%s)"):format(label, attempt, tostring(ok1), e1 and (": " .. tostring(e1)) or ""))
+		t = os.clock()
+		while os.clock() - t < 2 do check(); if opened() then return true end; task.wait(0.1) end
+	end
+	return opened()
+end
 
 -- KEYPAD: hold the keypad ("start"), the server answers with (keypad model, you, true) = "type the code"; then the code call, then
 -- "cancel". Measured: answer ~1.1 s after arriving, code ~1.5 s later, safe open 0.5 s after the code, loot enabled ~5.7 s after that.
@@ -931,7 +954,18 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 	local box0 = path("Robberies", "JewelleryStore", "ElectricalBox")
 	fly(ground(ROUTE.jewelCar, 6), "Jeweler")
 	box0 = box0 or path("Robberies", "JewelleryStore", "ElectricalBox")
-	if box0 then fire("box", box0) end -- the measured farm turns the power off right as it lands
+	if box0 then
+		-- the measured farm turns the power off right as it lands; the keypads ignore you while it is on
+		fire("box", box0)
+		local t = os.clock()
+		while box0:GetAttribute("Opened") ~= true and os.clock() - t < 1.5 do task.wait(0.1) end
+		flog(("Jeweler: electrical box %s"):format(box0:GetAttribute("Opened") == true and "open (power off)" or "still SHUT after the box call"))
+		if box0:GetAttribute("Opened") ~= true then
+			-- maybe it has to be held like everything else: start / stop with whatever id it carries
+			local part = box0:FindFirstChild("Interact", true) or box0:FindFirstChildWhichIsA("BasePart", true)
+			if part and ID.box then interact(part, "box", "start"); task.wait(0.4); interact(part, "box", "stop") end
+		end
+	end
 	leaveCar()
 	route(ROUTE.toStorage, "Jeweler: to the storage safe")
 	local errs = {}
@@ -1013,6 +1047,10 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
 		throwBomb(ROUTE.bankBomb, "Bank")
 		walk(ROUTE.bankCover - Vector3.new(0, 3, 0), "Bank: out of the blast")
+		detonate(function()
+			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
+			return vaultDoor ~= nil and vaultDoor:GetAttribute("Opened") == true
+		end, "Bank")
 		local t = os.clock()
 		while not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and os.clock() - t < 8 do
 			check(); task.wait(0.1)
@@ -1047,7 +1085,8 @@ JOBS.club = { name = "Club · safe", run = function()
 	if not anyEnabled(club) then
 		throwBomb(ROUTE.clubBomb, "Club")
 		walk(ROUTE.clubCover - Vector3.new(0, 3, 0), "Club: out of the blast")
-		if not waitLoot(club, 12) then errMsg = "the club safe did not open (cooldown?)" end
+		detonate(function() return club:GetAttribute("Opened") == true or anyEnabled(club) end, "Club")
+		if not waitLoot(club, 8) then errMsg = "the club safe did not open (cooldown?)" end
 	end
 	if not errMsg then
 		walk(ROUTE.clubLoot - Vector3.new(0, 3, 0), "Club: to the loot")

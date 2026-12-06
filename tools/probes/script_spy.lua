@@ -150,7 +150,7 @@ pcall(function()
 						pending[#pending + 1] = { self, m, pk, who, res }
 						return table.unpack(res, 1, res.n)
 					end
-					pending[#pending + 1] = { self, m, pk, who }
+					pending[#pending + 1] = { self, m, pk, who, t = os.clock() }
 				end
 			elseif (m == "HttpGet" or m == "HttpGetAsync" or m == "HttpPost" or m == "HttpPostAsync") and exec() then
 				local url = tostring((...))
@@ -167,6 +167,35 @@ pcall(function()
 	end))
 	log("hooked __namecall")
 end)
+
+-- DIRECT CALLS: scripts that keep FireServer / InvokeServer as a plain function (local fs = remote.FireServer; fs(remote, ...))
+-- never pass through __namecall, so the remote functions themselves are hooked as well. A call that comes through __namecall
+-- and then reaches these (some executors route it that way) is dropped here when the same remote + argument count was just logged.
+local function hookDirect(className, method)
+	if type(hookfunction) ~= "function" then return end
+	pcall(function()
+		local inst = Instance.new(className)
+		local fn = inst[method]
+		local old
+		old = hookfunction(fn, _newcclosure(function(self, ...)
+			if active and typeof(self) == "Instance" then
+				local pk = table.pack(...)
+				local last = pending[#pending]
+				if not (last and last[1] == self and last[2] == method and last[3].n == pk.n and last.t == os.clock()) then
+					local e = { self, method, pk, exec() and "EXEC" or "game", direct = true }
+					e.t = os.clock()
+					pending[#pending + 1] = e
+				end
+			end
+			return old(self, ...)
+		end))
+		inst:Destroy()
+		log("hooked " .. className .. "." .. method .. " (direct calls)")
+	end)
+end
+hookDirect("RemoteEvent", "FireServer")
+hookDirect("UnreliableRemoteEvent", "FireServer")
+hookDirect("RemoteFunction", "InvokeServer")
 
 -- PROPERTY WRITES (__newindex, executor only, any property, not on its own GUI) ---------------------------------------------------
 pcall(function()
@@ -262,6 +291,7 @@ task.spawn(function()
 				if q[4] == "EXEC" or allowed(key) then
 					local line = ("REMOTE %s %s %s (%s)"):format(q[4], q[2], target, args)
 					if q[5] then line = line .. " -> " .. fmtArgs(q[5]) end
+					if q.direct then line = line .. "  [direct call]" end
 					log(line)
 				end
 			end
