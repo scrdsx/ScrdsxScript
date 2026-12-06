@@ -492,7 +492,7 @@ local bombs, destroyedLines, lastDmg = {}, 0, {}
 local function nm(d) return d.Name:lower() end
 local function bombish(d)
 	local n = nm(d)
-	return n:find("bomb", 1, true) or n:find("explo", 1, true) or n:find("blast", 1, true) or n:find("c4", 1, true) or n:find("charge", 1, true)
+	return n:find("bomb", 1, true) or n:find("explo", 1, true) or n:find("blast", 1, true)
 end
 local function posOf(d)
 	if d:IsA("BasePart") then return d.Position end
@@ -504,11 +504,6 @@ local function mine(d)
 	local c, bpk = lp.Character, lp:FindFirstChild("Backpack")
 	if c and d:IsDescendantOf(c) then return true end
 	if bpk and d:IsDescendantOf(bpk) then return true end
-	local cur = d
-	while cur and cur ~= workspace do
-		if cur.Name == "KryptonClientDebug" then return true end
-		cur = cur.Parent
-	end
 	return false
 end
 local function meDist(p) local h = hrp(); return (h and p) and (h.Position - p).Magnitude or -1 end

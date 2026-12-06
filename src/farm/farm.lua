@@ -520,7 +520,15 @@ local function leaveCar()
 	h.Jump = true
 	local t = os.clock()
 	while h.SeatPart and os.clock() - t < 2 do task.wait(0.05) end
-	if h.SeatPart then pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end); task.wait(0.3) end
+	for _ = 1, 4 do
+		if not h.SeatPart then break end
+		check()
+		h.Sit = false
+		pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		h.Jump = true
+		local t2 = os.clock()
+		while h.SeatPart and os.clock() - t2 < 1 do task.wait(0.05) end
+	end
 	if h.SeatPart then error("could not get out of the car", 0) end
 	local r = hrp()
 	pin = r and r.CFrame or nil
@@ -897,6 +905,10 @@ local function throwBomb(at, label)
 		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
 		fire("aim", -0.875)
 		fire("bomb", tool, at)
+		Farm.ThrowAt = os.clock()
+		-- the recorded throw is followed by the aim-down values 0.06 s and 0.12 s later
+		task.wait(0.06); fire("aim", -0.766)
+		task.wait(0.06); fire("aim", -0.273)
 		local t = os.clock()
 		local gone = false
 		while os.clock() - t < 1.6 do
@@ -906,8 +918,11 @@ local function throwBomb(at, label)
 		end
 		if gone then
 			flog(label .. ": bomb thrown (the server took it)")
-			task.wait(0.03)
 			pcall(function() hum():UnequipTools() end)
+			-- STAND STILL AND KEEP FACING THE TARGET until the bomb has left: the server launches it ~0.1 s after the call from where
+			-- you look. Running off at once turned the body round, the bomb flew along the run, landed at the cover and took 86 hp
+			-- (the recorded farms stand still for 0.3 s). The log line below says how long it was held.
+			while os.clock() - (Farm.ThrowAt or 0) < 0.45 do check(); task.wait(0.02) end
 			flog(label .. ": bomb thrown, run to the cover and blow it")
 			Farm.BombAt = at
 			return
@@ -934,7 +949,7 @@ local function bombProbe(at, label)
 		flog(label .. ": bomb parts near the target: " .. (#out > 0 and table.concat(out, " | ") or "none"))
 	end)
 end
--- blow the charge 0.15 s after the throw (recorded) and run at once to the recorded cover (~40 st): every run with the cover 59-90 st
+-- blow the charge 0.5 s after the throw (the recorded ones: 0.24-1.05 s) and run at once to the recorded cover (~40 st): every run with the cover 59-90 st
 -- away left the safe shut, the recorded ones (22-39 st) opened it; the blast comes ~2 s after the call
 local function walkCover(cover, at, label, text)
 	local tThrow = os.clock()
@@ -948,7 +963,7 @@ local function walkCover(cover, at, label, text)
 	local watcher = task.spawn(function()
 		while not sent and alive() do
 			local p = pin and pin.Position
-			if os.clock() - tThrow >= 0.15 then blow() end
+			if os.clock() - (Farm.ThrowAt or tThrow) >= 0.5 then blow() end
 			task.wait()
 		end
 	end)
@@ -1640,6 +1655,8 @@ end }
 local DEALER_STOPS = {
 	{ near = V(-1404.4, 3.4, 3184.9), land = V(-1404.6, 3.4, 3150.6), slide = V(-1404.4, 3.4, 3184.9) },
 	{ near = V(-996.8, 2.6, 2847.4), land = V(-996.8, 2.6, 2847.4) },
+	{ near = V(-1414.8, 5.6, 3376.1), land = V(-1414.8, 5.6, 3376.1) }, -- sold + bought here in a clean 116 s run (07:16 spy)
+	{ near = V(-665.0, 3.2, 3238.5), land = V(-665.0, 3.2, 3238.5) }, -- the same run sold here after the jeweler
 	{ near = V(-517.5, 3.2, 3818.1), land = V(-517.5, 3.2, 3818.1) }, -- the jeweler's nearest; sold from here 1 s after landing
 }
 local function slideCar(to)
