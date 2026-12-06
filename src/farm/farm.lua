@@ -22,6 +22,7 @@ local Util = __import("client/utility")
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true, Registers = false, -- off for now: the register punch never landed
+	RealWalk = true, RealSpeed = 22, -- v1.10: the body walks by its own physics (real velocity, state Running) like the measured farm (v 20-24); never teleported or pinned
 	Tween = false, TweenSpeed = 190, -- experimental: travel as the body (no car). OFF by default: the server did not follow a tweened body (sale, keypad and bomb throws all failed)
 	Sahur = true, -- a little wooden log character walks the route while the hidden body is tweened (client-side only)
 	-- sunk into the floor with the head just showing, like the other autorob script does (v1.9.19). 24 st deep was too deep: the server kept the
@@ -473,6 +474,7 @@ local function hideOffset()
 	if hideSuspend then return 0 end
 	if Farm.Hide and Farm.HideThrow > 0 and throwHideUntil > os.clock() then return Farm.HideThrow end
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
+	if Farm.RealWalk ~= false then return 0 end
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
 	if (lootSession or Loot.Busy) and not lootHideOff then return Farm.HideLoot end
@@ -528,7 +530,14 @@ local function startLoops()
 			end
 		end
 		wasBusy = busy
-		if pin then
+		if pin and Farm.RealWalk ~= false and not parkHold then
+			-- REAL MODE: nothing is written to the body but its facing; the pin just follows where the physics put it
+			local h = hrp()
+			if h then
+				if Farm.Face and not walking then h.CFrame = CFrame.lookAt(h.Position, h.Position + Farm.Face) end
+				pin = CFrame.new(h.Position) * h.CFrame.Rotation
+			end
+		elseif pin then
 			local h = hrp()
 			if h then
 				local off = hideOffset()
@@ -934,7 +943,7 @@ local function restoreCollide()
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
-walk = function(to, label, speed, solid)
+Farm.WalkOld = function(to, label, speed, solid)
 	check()
 	startLoops()
 	if solid then restoreCollide() else noclip = true end
@@ -961,6 +970,62 @@ walk = function(to, label, speed, solid)
 	walking = false
 	if Farm.Sahur then Sahur.Hide(0.8) end
 	O.Tracer(nil)
+end
+-- REAL WALK (v1.10). The measured farm's body moves with real velocity (20-24 st/s, state Running) and is never written to; mine was
+-- teleported at 60 st/s with the velocity zeroed every frame and the server then kept the body at the spawn point (club, 16:22: the bomb
+-- left from 2968 st away). The body now walks by the humanoid with its parts non-colliding (walls ignored, the floor sensor still holds it up).
+walk = function(to, label, speed, solid)
+	if Farm.RealWalk == false then return Farm.WalkOld(to, label, speed, solid) end
+	check()
+	startLoops()
+	local r, h = hrp(), hum()
+	if not (r and h) then error("no character", 0) end
+	local goal = to + Vector3.new(0, 3, 0)
+	if label then say(label) end
+	O.Tracer(goal)
+	Farm.Face = nil
+	noclip = true
+	pin = pin or r.CFrame
+	walking = true
+	local ws0 = h.WalkSpeed
+	local sp = (speed and speed >= 70) and 26 or Farm.RealSpeed
+	h.WalkSpeed = sp
+	local dist0 = (goal - r.Position).Magnitude
+	if dist0 > 150 then flog(("long walk: %.0f st from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f)"):format(dist0, r.Position.X, r.Position.Y, r.Position.Z, goal.X, goal.Y, goal.Z)) end
+	local t0, lastP, lastT, arrived = os.clock(), r.Position, os.clock(), false
+	local limit = dist0 / sp * 1.8 + 4
+	local ok, err = pcall(function()
+		while true do
+			check()
+			r = hrp()
+			if not r then error("no character", 0) end
+			local flat = Vector3.new(goal.X - r.Position.X, 0, goal.Z - r.Position.Z)
+			if flat.Magnitude < 2 and math.abs(goal.Y - r.Position.Y) < 7 then arrived = true; return end
+			if os.clock() - t0 > limit then return end
+			h:MoveTo(goal)
+			if os.clock() - lastT > 1 then
+				if (r.Position - lastP).Magnitude < 2 then h.Jump = true end
+				lastP, lastT = r.Position, os.clock()
+			end
+			task.wait(0.1)
+		end
+	end)
+	pcall(function() h.WalkSpeed = ws0; h:Move(Vector3.zero) end)
+	walking = false
+	if solid then restoreCollide() end
+	O.Tracer(nil)
+	if not ok then error(err, 0) end
+	if not arrived then
+		local rr = hrp()
+		local left = rr and (goal - rr.Position).Magnitude or 0
+		flog(("walk: stopped %.0f st short of the step (%s)"):format(left, tostring(label)))
+		if rr and left < 30 then
+			pcall(function() rr.CFrame = CFrame.new(goal) * rr.CFrame.Rotation end)
+		elseif rr then
+			-- far off the route (stuck on something): finish this step the old way so the run goes on
+			pcall(Farm.WalkOld, to, nil, 40, solid)
+		end
+	end
 end
 -- follow a recorded route (root-part positions). A step can carry an action done on arrival:
 --   { pos, sit = seatPath }  -> interact with that seat (start, then cancel), as the recorded farm does on the way
@@ -1490,6 +1555,7 @@ local function throwBomb(at, label)
 			local pp = pin.Position
 			local dirv = Vector3.new(at.X - pp.X, 0, at.Z - pp.Z)
 			pin = CFrame.lookAt(pp, pp + (dirv.Magnitude > 3 and dirv.Unit or Vector3.new(0, 0, -1))) -- both recorded throws face -Z
+			Farm.Face = pin.LookVector
 		end
 		standSolid()
 		if attempt >= 2 then pcall(Farm.Wiggle) end
@@ -2270,7 +2336,7 @@ local function punchDoor(bank, spot, label)
 		check()
 		if face and pin then
 			local look = Vector3.new(face.X - pin.Position.X, 0, face.Z - pin.Position.Z)
-			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
+			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit); Farm.Face = pin.LookVector end
 		end
 		punchKey()
 		task.wait(0.5)
@@ -2605,7 +2671,7 @@ local function robRegister(entry)
 		local mp = hrp()
 		if pin then
 			local look = Vector3.new(tg.face.X - pin.Position.X, 0, tg.face.Z - pin.Position.Z)
-			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
+			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit); Farm.Face = pin.LookVector end
 		end
 		flog(("Register: side %d, %.1f st from it (flat %.1f), Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, mp and Vector3.new(mp.Position.X - pos.X, 0, mp.Position.Z - pos.Z).Magnitude or -1, tostring(r:GetAttribute("Health"))))
 		pcall(function()
