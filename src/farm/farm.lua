@@ -748,6 +748,30 @@ local function enterCar()
 		flog(("enter car: attempt %d failed (seat at %.0f,%.0f,%.0f, me %s)"):format(attempt, s.Position.X, s.Position.Y, s.Position.Z, tostring(hrp() and hrp().Position)))
 		walk(side + Vector3.new(0, 0, attempt % 2 == 0 and 1 or -1))
 	end
+	if not seated() then
+		-- last resort (worked for the landing rescue): put the car right under the character and sit
+		local m, st = car(), seat()
+		if m and st and h then
+			startLoops()
+			local rot = levelYaw(m:GetPivot())
+			for n = 1, 8 do
+				local r = hrp()
+				if seated() or not r then break end
+				holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+				task.wait(0.15)
+				pcall(function() st:Sit(h) end)
+				interact(st, "seat", "start")
+				task.wait(0.15)
+				interact(st, "seat", "stop")
+				task.wait(0.15)
+			end
+			holdCar = nil
+			if seated() then
+				for _, pt in ipairs(partsOf(m)) do pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end
+			end
+			flog(("enter car: car brought to you, seated=%s"):format(tostring(seated())))
+		end
+	end
 	pin = nil
 	if not seated() then error("could not get back in the car (sit in it and press Start again)", 0) end
 	noclip = false
@@ -1818,11 +1842,45 @@ local function lootDrops(secs)
 		end
 	end
 end
+-- standing spots on the FLOOR around a register (it sits on a counter: the generic spot finder found nothing and put the character INSIDE
+-- it, 0.3 st away, where no punch can land). Same idea as the old working farm: rings of 2.4-6 st, a ray down from above the counter, keep
+-- points whose floor is at the level we came in on, nearest first, at most 3 from clearly different directions. Returns FEET positions.
+local function registerSpots(pos, floorY)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	local ex = {}
+	if char() then ex[#ex + 1] = char() end
+	if workspace:FindFirstChild("Vehicles") then ex[#ex + 1] = workspace.Vehicles end
+	rp.FilterDescendantsInstances = ex
+	local cand = {}
+	for _, r in ipairs({ 2.4, 3.2, 4.0, 5.0, 6.0 }) do
+		for k = 0, 15 do
+			local a = k * math.pi / 8
+			local x, z = pos.X + math.cos(a) * r, pos.Z + math.sin(a) * r
+			local res = workspace:Raycast(Vector3.new(x, pos.Y + 3, z), Vector3.new(0, -14, 0), rp)
+			if res and res.Normal.Y > 0.7 and math.abs(res.Position.Y - floorY) < 2.2 then
+				cand[#cand + 1] = { p = res.Position, r = r, a = a }
+			end
+		end
+	end
+	table.sort(cand, function(u, v) if u.r ~= v.r then return u.r < v.r end return u.a < v.a end)
+	local out, used = {}, {}
+	for _, c in ipairs(cand) do
+		local ok = true
+		for _, a2 in ipairs(used) do
+			if math.abs((c.a - a2 + math.pi) % (2 * math.pi) - math.pi) < 1.2 then ok = false; break end
+		end
+		if ok then out[#out + 1] = c.p; used[#used + 1] = c.a end
+		if #out >= 3 then break end
+	end
+	return out
+end
 local function robRegister(entry)
 	local r, pos = entry.inst, entry.pos
 	if not seated() then enterCar() end
 	-- the car lands on open ground well away from the building (landing next to / on it threw the car about and it fell under the map)
-	fly(carSpot(pos), "Register")
+	local carAt = carSpot(pos)
+	fly(carAt, "Register")
 	leaveCar()
 	local part = r:IsA("BasePart") and r or r:FindFirstChildWhichIsA("BasePart", true)
 	pcall(function() local h = hum(); if h then h:UnequipTools() end end) -- empty hands, like the old working version
@@ -1834,27 +1892,29 @@ local function robRegister(entry)
 	end)()))
 	local h0 = r:GetAttribute("Health")
 	local landed = false
-	-- up to three standing spots on different sides / distances: the game needs a clear swing at it
-	for i, dist in ipairs({ 2.6, 3.6, 4.6 }) do
+	-- up to three floor spots on different sides: the game needs a clear swing at it
+	local spots = registerSpots(pos, carAt.Y)
+	flog(("Register: %d floor spot(s) around it (floor y %.1f, register y %.1f)"):format(#spots, carAt.Y, pos.Y))
+	if #spots == 0 then spots = { part and standNear(part, 3.2, r) or (pos - Vector3.new(0, 3, 0)) } end
+	for i, spot in ipairs(spots) do
 		check()
-		local stand = part and standNear(part, dist, r) or (pos - Vector3.new(0, 3, 0) + Vector3.new(dist, 0, 0))
-		walk(stand, ("Register: to the register (side %d)"):format(i), 75, true)
+		walk(spot, ("Register: to the register (side %d)"):format(i), 75, true)
 		task.wait(0.3)
 		local mp = hrp()
 		if pin then
 			local look = Vector3.new(pos.X - pin.Position.X, 0, pos.Z - pin.Position.Z)
 			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
 		end
-		flog(("Register: side %d, %.1f st from it, Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, tostring(r:GetAttribute("Health"))))
-		for n = 1, 5 do
+		flog(("Register: side %d, %.1f st from it (flat %.1f), Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, mp and Vector3.new(mp.Position.X - pos.X, 0, mp.Position.Z - pos.Z).Magnitude or -1, tostring(r:GetAttribute("Health"))))
+		for n = 1, 6 do
 			check()
 			punchKey()
 			task.wait(0.55)
 			if (r:GetAttribute("Health") or h0 or 0) < (h0 or 1e9) or r:GetAttribute("TimedOut") == true then landed = true; break end
 		end
 		flog(("Register: side %d -> Health %s (was %s), landed=%s, method %s"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed), METHOD_NAMES[punchIdx]))
-		if not landed then punchNext() end
 		if landed then break end
+		punchNext()
 	end
 	local broke = false
 	if landed then
