@@ -811,19 +811,41 @@ local function holdBomb()
 	flog("no bomb in hand: " .. bombReport())
 	return nil
 end
+-- the throw only counts when the server answers it: the bomb leaves your inventory (a push arrives ~20 ms later in the recording).
+-- No answer = rejected, so it is logged with the tool's state and thrown again (re-equipped, longer wait after equipping:
+-- the recorded throw came 0.9 s after the tool was in the hand).
 local function throwBomb(at, label)
-	local tool = holdBomb()
-	if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
-	task.wait(0.3)
-	say(label .. ": bomb thrown, waiting for the blast")
-	fire("bomb", tool, at)
-	-- exactly the recorded order: tool away right after the throw, the detonate call (Q) ~0.2 s after it, while still standing
-	-- at the throw spot (the bomb has a fuse after this call; the farm walks away afterwards)
-	task.wait(0.03)
-	pcall(function() hum():UnequipTools() end)
-	task.wait(0.17)
-	if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
-	flog(label .. ": thrown, detonate sent")
+	for attempt = 1, 3 do
+		check()
+		local tool = holdBomb()
+		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
+		task.wait(0.5 + attempt * 0.4)
+		local c = char()
+		local r = hrp()
+		local c0 = bombCount()
+		say(label .. ": throwing the bomb")
+		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
+		fire("bomb", tool, at)
+		local t = os.clock()
+		local gone = false
+		while os.clock() - t < 1.6 do
+			if bombCount() < c0 or heldBomb() == nil and tool.Parent ~= c and bombCount() <= c0 - 1 then gone = true; break end
+			task.wait(0.05)
+		end
+		if gone then
+			flog(label .. ": bomb thrown (the server took it)")
+			task.wait(0.03)
+			pcall(function() hum():UnequipTools() end)
+			task.wait(0.17)
+			if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
+			flog(label .. ": detonate sent")
+			return
+		end
+		flog(label .. ": the server did not take the throw: " .. bombReport())
+		pcall(function() hum():UnequipTools() end)
+		task.wait(0.5)
+	end
+	error("the bomb throw was rejected 3 times (see the log)", 0)
 end
 -- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
