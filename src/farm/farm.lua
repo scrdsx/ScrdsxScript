@@ -701,6 +701,27 @@ local function fly(dest, label)
 			flog(("re-seated after the landing: %s"):format(tostring(seated())))
 		end
 		if not seated() then error(("not in the car after the flight (%.0f st from the seat)"):format(gap), 0) end
+		-- the rescue puts the car under the CHARACTER, which can still be high in the air or 100 st from where the flight was meant to
+		-- end (park flight: 103 st off, then "stand up" over the street from that height = 55 hp of fall damage and a death). Bring the
+		-- car to the real landing spot and set it down before anything gets out of it.
+		local pv = m:GetPivot().Position
+		local off = Vector3.new(pv.X - dest.X, 0, pv.Z - dest.Z).Magnitude
+		if off > 15 or pv.Y - dest.Y > 8 then
+			flog(("landed %.0f st off / %.0f st high: setting the car down on the spot"):format(off, pv.Y - dest.Y))
+			holdCar = CFrame.new(dest + Vector3.new(0, 3, 0)) * rot
+			task.wait(0.5)
+			holdCar = nil
+			sinkCar = true
+			local t2 = os.clock()
+			while os.clock() - t2 < 3 do
+				check()
+				if m:GetPivot().Position.Y - dest.Y < 4 then break end
+				task.wait()
+			end
+			sinkCar = false
+			for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
+			task.wait(0.4)
+		end
 	end
 end
 
