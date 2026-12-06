@@ -21,14 +21,14 @@ local Util = __import("client/utility")
 
 local Farm = {
 	Running = false, Info = "idle",
-	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
+	Bank = true, Club = true, Storage = true, Office = true, Registers = false, -- off for now: the register punch never landed
 	Tween = false, TweenSpeed = 190, -- experimental: travel as the body (no car). OFF by default: the server did not follow a tweened body (sale, keypad and bomb throws all failed)
 	Sahur = true, -- a little wooden log character walks the route while the hidden body is tweened (client-side only)
 	-- sunk into the floor with the head just showing, like the other autorob script does (v1.9.19). 24 st deep was too deep: the server kept the
 	-- body where the car landed and the club bomb flew from the roof. Root is 3 st above the feet, so 4.5 = root 1.5 under the floor.
-	-- OFF (v1.9.21): with it on (24 st and 4.5 st deep) the server kept the body at the car roof: the club bomb flew from the roof, and at the bank the
-	-- charge went off at the roof 76 st from the vault with the body flung and dead (hp 100 -> 0). Opt-in only.
-	Hide = false, HideWalk = 4.5, HideLoot = 4.5, -- body kept under the floor while walking / collecting (studs below where the route puts you)
+	-- 7 st: root ~4 under the floor, the head does not show (v1.9.24). Collecting runs from under the floor beneath the piles, so the bank doors never
+	-- have to be broken; the bomb throw / punches come up first. History: deeper (24 st) and 4.5 st were followed by the server keeping the body at the car.
+	Hide = true, HideWalk = 7, HideLoot = 7, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, MaxClimb = 800, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
@@ -464,7 +464,7 @@ local holdCar, pin -- CFrames, or nil
 -- HIDING: the body is only ever shown above ground for the break itself (bomb, punches, keypad). Walking runs `HideWalk` studs under
 -- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
 -- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
-local walking, lootHideOff, parkHold = false, false, false
+local walking, lootHideOff, parkHold, lootSession = false, false, false, false
 local hideSuspend = false -- getting into the car happens on the surface
 local keypadHide, keypadHideOff = false, false -- typing the safe code from under the floor (falls back to above ground when nothing is granted)
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
@@ -473,7 +473,7 @@ local function hideOffset()
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
-	if Loot.Busy and not lootHideOff then return Farm.HideLoot end
+	if (lootSession or Loot.Busy) and not lootHideOff then return Farm.HideLoot end
 	if keypadHide then return Farm.HideLoot end
 	return 0
 end
@@ -550,7 +550,7 @@ end
 local function stopLoops()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	conns = {}
-	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide, lootSession = nil, nil, false, false, false, false, false, false
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
@@ -1119,7 +1119,18 @@ local function waitLoot(folder, timeout)
 end
 -- collect every enabled pile of `folder`: stand at the nearest one, quick-loot everything in reach, repeat
 -- pick up from where you stand (no walking to piles): rounds of the quick loot until nothing is left in reach or the time is up
-local function lootHere(folder, label, secs, wide)
+-- a collecting session keeps the body down for its whole length (not just while a pickup round runs), then comes up again
+local function lootSessionOf(fn)
+	return function(...)
+		lootSession = true
+		local r = table.pack(pcall(fn, ...))
+		lootSession = false
+		if not r[1] then error(r[2], 0) end
+		return table.unpack(r, 2, r.n)
+	end
+end
+local lootHere
+lootHere = lootSessionOf(function(folder, label, secs, wide)
 	-- wide (the bank): like the other script, start EVERY pile of the room at once, one round per call; only piles within 10 st can finish
 	if wide then Loot.Reach, Loot.MaxRounds = 60, 1 end
 	local t = os.clock()
@@ -1145,8 +1156,9 @@ local function lootHere(folder, label, secs, wide)
 	Loot.Reach, Loot.MaxRounds = nil, nil
 	if not ok then error(err, 0) end
 	return Loot.Count - c0
-end
-local function lootAll(folder, label)
+end)
+local lootAll
+lootAll = lootSessionOf(function(folder, label)
 	local t, tries = os.clock(), 0
 	while os.clock() - t < 45 and tries < 14 do
 		check()
@@ -1173,7 +1185,7 @@ local function lootAll(folder, label)
 		end
 	end
 	return not anyEnabled(folder)
-end
+end)
 
 local function bombTools()
 	local out = {}
@@ -1430,6 +1442,7 @@ local function throwBomb(at, label)
 		end
 		standSolid()
 		task.wait(0.5 + attempt * 0.4)
+		if Farm.Hide and attempt == 1 then task.wait(1.0) end -- came up from under the floor: let the server see it before the throw
 		do
 			-- the body and the pinned spot must agree before the throw: the club log read the body 520 st from the target (the bomb is
 			-- thrown from where the SERVER has you) while the pin said 7 st
@@ -1973,7 +1986,8 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 end }
 -- loot `folder` pile by pile: nearest enabled pile first, stand ON it (the pickup reaches 10 st), quick-loot, repeat.
 -- Gives up on a pile after 2 tries so one stuck pile never holds the run; whole thing is time-boxed.
-local function lootNear(folder, label, maxSecs)
+local lootNear
+lootNear = lootSessionOf(function(folder, label, maxSecs)
 	local t0, skip = os.clock(), {}
 	local REACH = 9 -- the game allows 10 st; one stud of margin
 	while os.clock() - t0 < (maxSecs or 40) do
@@ -1996,9 +2010,11 @@ local function lootNear(folder, label, maxSecs)
 			end
 		end
 		local best, bn, bd = nil, -1, nil
+		-- the body is under the floor while it collects: measure from where it will really be (root = pile height - 1.2 + 3 - depth)
+		local eff = Vector3.new(0, -(((Farm.Hide and not lootHideOff) and Farm.HideLoot or 0) - 1.8), 0)
 		for _, c in ipairs(cands) do
 			local n = 0
-			for _, p in ipairs(list) do if (p.Position - c).Magnitude <= REACH then n = n + 1 end end
+			for _, p in ipairs(list) do if (p.Position - (c + eff)).Magnitude <= REACH then n = n + 1 end end
 			local d = (c - base).Magnitude
 			if n > bn or (n == bn and d < bd) then best, bn, bd = c, n, d end
 		end
@@ -2009,7 +2025,7 @@ local function lootNear(folder, label, maxSecs)
 		end
 		say(("%s: looting %d at once"):format(label, bn))
 		local near = {}
-		for _, p in ipairs(list) do if (p.Position - best).Magnitude <= REACH then near[#near + 1] = p end end
+		for _, p in ipairs(list) do if (p.Position - (best + eff)).Magnitude <= REACH then near[#near + 1] = p end end
 		if Loot.Run(true) then
 			task.wait(0.1)
 			while Loot.Busy do check(); task.wait(0.1) end
@@ -2022,7 +2038,7 @@ local function lootNear(folder, label, maxSecs)
 		end
 	end
 	return not anyEnabled(folder)
-end
+end)
 -- the game punches with the F key: its own handler plays the swing and only then tells the server, and the server only damages things for a
 -- real swing (found with punch_probe in v0.16.5; a bare "hit" remote call does nothing: 8 punches, Health 48 -> 48 in the 1.8.1 run)
 local VIM = game:GetService("VirtualInputManager")
@@ -2206,6 +2222,17 @@ JOBS.bank = { name = "Bank · vault", run = function()
 					if misses >= 2 then flog(label .. ": nothing more to take here, moving on"); return end
 				end
 			end
+		end
+		-- UNDER THE FLOOR: stand beneath the piles (the pickup only checks the distance, not walls), room by room, so the two doors never have to be
+		-- broken. What it cannot reach is left to the door route below.
+		if anyEnabled(bank) and os.clock() - tBlast < 40 then
+			flog("Bank: collecting the rest from under the floor")
+			local okU, eU = pcall(lootNear, bank, "Bank", 30)
+			if not okU then
+				if eU == Stop or eU == Dead then error(eU, 0) end
+				flog("Bank: under-floor pass failed: " .. tostring(eU))
+			end
+			flog(("Bank: piles left after the under-floor pass: %s"):format(tostring(anyEnabled(bank))))
 		end
 		if anyEnabled(bank) and os.clock() - tBlast < 40 then
 			local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
@@ -3165,7 +3192,7 @@ function Farm.Start()
 				if wasPrison then deaths = deaths - 1 end
 				flog(wasPrison and "arrested: waiting in prison until you are out" or ("died during the run (%d)"):format(deaths))
 				notify("Autofarm: you died, waiting for the respawn", "warn")
-				holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
+				holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide, lootSession = nil, nil, false, false, false, false, false, false
 				runChar = nil
 				pcall(function() Loot.Busy = false end)
 				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
@@ -3264,7 +3291,7 @@ function Farm.Rescue()
 	local m = car()
 	if not m then notify("no car found", "warn"); return end
 	Farm.Running, stopFlag = false, true
-	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide, lootSession = nil, nil, false, false, false, false, false, false
 	pcall(stopLoops)
 	local p = m:GetPivot().Position
 	local up = ground(Vector3.new(p.X, 150, p.Z), 0) + Vector3.new(0, 5, 0)
