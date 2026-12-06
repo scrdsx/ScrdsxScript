@@ -535,20 +535,30 @@ local function enterCar()
 	check()
 	local s = seat()
 	if not s then error("your car is gone", 0) end
-	-- the recorded way in: stand at the seat, the seat calls "stop" + "cancel", then Humanoid.Sit = true (the weld does the rest)
-	walk(s.Position - Vector3.new(0, 1.2, 0), "back to the car")
+	-- stand beside the driver's door like before (that way worked every time), then the server-side seat call (start, stop) first,
+	-- the recorded stop + cancel + Humanoid.Sit second, and Seat:Sit last
+	local side = s.Position + s.CFrame.RightVector * -4
+	walk(side, "back to the car")
 	local h = hum()
 	for attempt = 1, 4 do
 		check()
-		interact(s, "seat", "stop")
-		interact(s, "seat", "cancel")
-		if h then h.Sit = true end
+		if attempt % 2 == 1 then
+			interact(s, "seat", "start")
+			task.wait(0.25)
+			interact(s, "seat", "stop")
+		else
+			interact(s, "seat", "stop")
+			interact(s, "seat", "cancel")
+			if h then h.Sit = true end
+		end
 		local t = os.clock()
-		while not seated() and os.clock() - t < 0.8 do task.wait(0.05) end
+		while not seated() and os.clock() - t < 1.5 do task.wait(0.05) end
 		if seated() then break end
-		if attempt == 2 then pcall(function() s:Sit(h) end) end
-		if attempt == 3 then interact(s, "seat", "start"); task.wait(0.25); interact(s, "seat", "stop") end
-		walk(s.Position - Vector3.new(0, 1.2, 0))
+		pcall(function() s:Sit(h) end)
+		task.wait(0.4)
+		if seated() then break end
+		flog(("enter car: attempt %d failed (seat at %.0f,%.0f,%.0f, me %s)"):format(attempt, s.Position.X, s.Position.Y, s.Position.Z, tostring(hrp() and hrp().Position)))
+		walk(side + Vector3.new(0, 0, attempt % 2 == 0 and 1 or -1))
 	end
 	pin = nil
 	if not seated() then error("could not get back in the car (sit in it and press Start again)", 0) end
@@ -966,12 +976,18 @@ local function codeCandidates(safe, model)
 		for _, x in ipairs(root:GetDescendants()) do
 			local ok = pcall(function()
 				if x:IsA("TextLabel") or x:IsA("TextBox") or x:IsA("TextButton") then
-					if x.Text:find("%d%d%d%d") then add(x.Text, x:GetFullName(), posOf(x), bonus) end
+					if x.Text:find("%d%d%d%d") then
+						local full = x:GetFullName():lower()
+						add(x.Text, x:GetFullName(), posOf(x), bonus + ((full:find("sticky") or full:find("note") or full:find("code") or full:find("paper")) and 400 or 0))
+					end
 				elseif x:IsA("StringValue") or x:IsA("IntValue") or x:IsA("NumberValue") then
 					add(x.Value, x:GetFullName(), posOf(x), bonus + 20)
 				end
 				for k, v in pairs(x:GetAttributes()) do
-					if (type(v) == "string" or type(v) == "number") and tostring(v):find("^%d%d%d%d$") then add(v, x:GetFullName() .. "@" .. k, posOf(x), bonus + 30) end
+					local kl = k:lower()
+					if (type(v) == "string" or type(v) == "number") and tostring(v):find("^%d%d%d%d$") and not (kl:find("money") or kl:find("max") or kl:find("value") or kl:find("health")) then
+						add(v, x:GetFullName() .. "@" .. k, posOf(x), bonus + (kl:find("code") and 150 or 0))
+					end
 				end
 			end)
 			if not ok then end
