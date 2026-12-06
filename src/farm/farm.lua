@@ -22,7 +22,7 @@ local Util = __import("client/utility")
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
-	Tween = true, TweenSpeed = 190, -- travel as the body itself (no car): straight through the map at TweenSpeed studs/s
+	Tween = false, TweenSpeed = 190, -- experimental: travel as the body (no car). OFF by default: the server did not follow a tweened body (sale, keypad and bomb throws all failed)
 	Sahur = true, -- a little wooden log character walks the route while the hidden body is tweened (client-side only)
 	Hide = true, HideWalk = 24, HideLoot = 6, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
@@ -461,12 +461,14 @@ local holdCar, pin -- CFrames, or nil
 -- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
 -- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
 local walking, lootHideOff, parkHold = false, false, false
+local keypadHide, keypadHideOff = false, false -- typing the safe code from under the floor (falls back to above ground when nothing is granted)
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
 local function hideOffset()
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
 	if Loot.Busy and not lootHideOff then return Farm.HideLoot end
+	if keypadHide then return Farm.HideLoot end
 	return 0
 end
 local sinkCar = false -- the car settles at 40 studs/s after a jump
@@ -533,7 +535,7 @@ end
 local function stopLoops()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	conns = {}
-	holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
@@ -1698,7 +1700,7 @@ local function typeCode(model, code)
 		task.wait(0.11)
 	end
 end
-local function useKeypad(pad, safe, label)
+local function useKeypadInner(pad, safe, label)
 	check()
 	local model = pad.Parent
 	-- somebody else is typing on it: wait for them to finish or give up
@@ -1712,7 +1714,14 @@ local function useKeypad(pad, safe, label)
 	local tried = {}
 	-- the sticky note of a far room (the office is one floor up) streams in late: scan again up to 3 times, trying only new numbers
 	for round = 1, 3 do
-		if round > 1 then say(label .. ": no code worked yet, looking for the sticky note again"); task.wait(1.3) end
+		if round > 1 then
+			say(label .. ": no code worked yet, looking for the sticky note again"); task.wait(1.3)
+			if keypadHide then
+				keypadHide, keypadHideOff = false, true
+				tried = {}
+				flog(label .. ": no code granted from under the floor, trying again above ground")
+			end
+		end
 		local list, seen = codeCandidates(safe, model)
 		flog(("%s: %d code candidate(s)%s"):format(label, #list, #list > 0 and (": " .. table.concat(list, " ", 1, math.min(#list, 8))) or " (see feyzi_keypad_dump.txt)"))
 		for n, code in ipairs(list) do
@@ -1744,6 +1753,13 @@ local function useKeypad(pad, safe, label)
 	flog(label .. ": no code worked. " .. keypadReport(pad, safe))
 	flog(label .. ": server answers about the keypad: " .. (#keypadEvents > 0 and table.concat(keypadEvents, " ") or "none"))
 	return false
+end
+local function useKeypad(pad, safe, label)
+	keypadHide = Farm.Hide and not keypadHideOff
+	local ok, r = pcall(useKeypadInner, pad, safe, label)
+	keypadHide = false
+	if not ok then error(r, 0) end
+	return r
 end
 
 local JOBS = {}
@@ -3077,7 +3093,7 @@ function Farm.Start()
 	task.spawn(function()
 		findData()
 		surfaceCar() -- started while the car is still parked under the map
-		lootHideOff, zeroHidden = false, 0
+		lootHideOff, zeroHidden, keypadHideOff = false, 0, false
 		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
 		local deaths, passes = 0, 0
 		repeat
@@ -3093,7 +3109,7 @@ function Farm.Start()
 				if wasPrison then deaths = deaths - 1 end
 				flog(wasPrison and "arrested: waiting in prison until you are out" or ("died during the run (%d)"):format(deaths))
 				notify("Autofarm: you died, waiting for the respawn", "warn")
-				holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
+				holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
 				runChar = nil
 				pcall(function() Loot.Busy = false end)
 				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
@@ -3192,7 +3208,7 @@ function Farm.Rescue()
 	local m = car()
 	if not m then notify("no car found", "warn"); return end
 	Farm.Running, stopFlag = false, true
-	holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold, keypadHide = nil, nil, false, false, false, false, false
 	pcall(stopLoops)
 	local p = m:GetPivot().Position
 	local up = ground(Vector3.new(p.X, 150, p.Z), 0) + Vector3.new(0, 5, 0)
