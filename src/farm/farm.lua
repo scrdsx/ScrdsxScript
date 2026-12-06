@@ -63,14 +63,6 @@ local function load()
 	end)
 end
 
-local function changed() if Farm.Changed then task.defer(Farm.Changed) end end
-local function say(s)
-	if s ~= Farm.Info and Farm.Running then flog(s) end
-	Farm.Info = s
-	O.Status(s)
-	changed()
-end
-local function notify(m, kind) if Farm.Notify then Farm.Notify(m, kind) end end
 -- every farm line also goes to feyzi_farm_log.txt in the workspace folder, so a run can be read back after it went wrong
 local fileLines = {}
 local function flog(m)
@@ -79,6 +71,15 @@ local function flog(m)
 	if #fileLines > 400 then table.remove(fileLines, 1) end
 	pcall(function() if writefile then writefile("feyzi_farm_log.txt", table.concat(fileLines, "\n")) end end)
 end
+
+local function changed() if Farm.Changed then task.defer(Farm.Changed) end end
+local function say(s)
+	if s ~= Farm.Info and Farm.Running then flog(s) end
+	Farm.Info = s
+	O.Status(s)
+	changed()
+end
+local function notify(m, kind) if Farm.Notify then Farm.Notify(m, kind) end end
 
 -- remotes ----------------------------------------------------------------------------------------------------------------------
 local rcache = {}
