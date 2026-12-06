@@ -1971,6 +1971,33 @@ bankReady = function()
 	if v:GetAttribute("Enabled") == false then return false end
 	return true
 end
+-- how many of the enabled robberies are open right now (same tests as the plan in runOnce)
+local function robbable()
+	local n = 0
+	if storeDisabled() == false then
+		if Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true and not coolActive("StorageSafe") then n = n + 1 end
+		if Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true and not coolActive("OfficeSafe") then n = n + 1 end
+	end
+	if Farm.Bank and bankReady() ~= false and not coolActive("bank") then n = n + 1 end
+	if Farm.Club and robbedState("Robberies", "Club Robbery", "Club") ~= true and not coolActive("club") then n = n + 1 end
+	return n
+end
+-- the car under the map (parked) comes back up onto the street before the next job
+local function surfaceCar()
+	local m0 = car()
+	if m0 and m0:GetPivot().Position.Y < -2 then
+		local p0 = m0:GetPivot().Position
+		local up = ground(Vector3.new(p0.X, 100, p0.Z), 0) + Vector3.new(0, 4, 0)
+		flog(("surfacing from under the map at (%.0f,%.0f,%.0f) to y=%.0f"):format(p0.X, p0.Y, p0.Z, up.Y))
+		startLoops()
+		noclip = true
+		holdCar = CFrame.new(up) * levelYaw(m0:GetPivot())
+		task.wait(0.4)
+		holdCar = nil
+		for _, pt in ipairs(partsOf(m0)) do pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end
+		task.wait(0.3)
+	end
+end
 local function runOnce()
 	local plan = {}
 	local bombsNeeded = (Farm.Bank and 1 or 0) + (Farm.Club and 1 or 0)
@@ -2017,7 +2044,7 @@ local function runOnce()
 	Farm.LastRobJobs = robJobs
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
-	local doPark = Farm.Park and not Farm.Hop -- hopping leaves the server anyway
+	local doPark = Farm.Park and robJobs > 0 -- park under the map after robbing: the wanted level is waited out there, hop comes after
 	if doPark then names[#names + 1] = "Park under the map" end
 	O.SetSteps(names)
 	O.Begin()
@@ -2113,25 +2140,14 @@ function Farm.Start()
 	changed()
 	task.spawn(function()
 		findData()
-		-- started while the car is still under the map (parked there earlier): bring it up onto the street first, standing still
-		local m0 = car()
-		if m0 and m0:GetPivot().Position.Y < -2 then
-			local p0 = m0:GetPivot().Position
-			local up = ground(Vector3.new(p0.X, 100, p0.Z), 0) + Vector3.new(0, 4, 0)
-			flog(("start under the map at (%.0f,%.0f,%.0f): surfacing to y=%.0f"):format(p0.X, p0.Y, p0.Z, up.Y))
-			startLoops()
-			noclip = true
-			holdCar = CFrame.new(up) * levelYaw(m0:GetPivot())
-			task.wait(0.4)
-			holdCar = nil
-			for _, pt in ipairs(partsOf(m0)) do pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end
-			task.wait(0.3)
-		end
+		surfaceCar() -- started while the car is still parked under the map
 		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
-		local deaths = 0
+		local deaths, passes = 0, 0
 		repeat
+			passes = passes + 1
 			runChar = char()
 			local retry = false
+			surfaceCar()
 			local ok, err = pcall(runOnce)
 			if not ok and err == Dead then
 				-- died (blast, other players): drop every hold, wait for the respawn, then run again from the new body
@@ -2158,14 +2174,30 @@ function Farm.Start()
 				if not ok then break end
 				notify("Autofarm: run finished", "success")
 				if Farm.Hop then
-					-- everything this server had is robbed (or was closed): straight to a fresh server, the loader is queued and
-					-- the farm starts there by itself (the wanted level is per server, no need to wait it out)
-					flog(("run done (%d robbery job(s)): server hop"):format(Farm.LastRobJobs or 0))
-					task.wait(1.5)
-					if alive() then hopServer() end
-					break
+					-- stay somewhere safe (parked under the map after a robbery) until the wanted level is gone; then a robbery that
+					-- is open again is done first (and the car goes back to the safe place), and only when nothing is open: server hop
+					local tWait, hopNow = os.clock(), false
+					while alive() do
+						local w = live.wanted or 0
+						if w >= 0.5 and os.clock() - tWait < 900 then
+							say(("wanted %.1f: waiting somewhere safe, then the next robbery / server hop"):format(w))
+						elseif passes < 3 and robbable() > 0 then -- a robbery that keeps failing (a code that never works) must not loop forever
+							flog(("%d robbery(ies) open again, wanted %.1f: going for it"):format(robbable(), w))
+							retry = true
+							break
+						else
+							hopNow = true
+							break
+						end
+						task.wait(2)
+					end
+					if hopNow and alive() then
+						flog(("run done (%d robbery job(s)), not wanted, nothing open: server hop"):format(Farm.LastRobJobs or 0))
+						hopServer()
+					end
+					if not retry then break end
 				end
-				if Farm.Repeat then
+				if Farm.Repeat and not retry then
 					say(("waiting %d min for the next run"):format(Farm.RepeatWait))
 					if not sleep(Farm.RepeatWait * 60) then break end
 					if not seated() then notify("not in the car any more, stopping", "warn"); break end
