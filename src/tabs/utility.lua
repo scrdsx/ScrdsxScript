@@ -16,6 +16,18 @@ return function(ctx)
 	mBar:Toggle({ Name = "Players", Default = true, Callback = function(v) Utility.BarParts.Players = v end })
 	mBar:Toggle({ Name = "Police online", Default = true, Callback = function(v) Utility.BarParts.Police = v end })
 	mBar:Toggle({ Name = "Clock", Default = true, Callback = function(v) Utility.BarParts.Clock = v end })
+	mBar:Toggle({ Name = "Your cash", Default = true, Callback = function(v) Utility.BarParts.Money = v end })
+	mBar:Toggle({ Name = "Earned this session (+ per hour)", Default = true, Callback = function(v) Utility.BarParts.Earned = v end })
+	mBar:Toggle({ Name = "Session length", Default = true, Callback = function(v) Utility.BarParts.Session = v end })
+	local lSrc = mBar:Label({ Name = "Cash read from", Value = "-" })
+	local SRC = { data = "game data", leaderstats = "leaderstats", none = "not found yet" }
+	task.spawn(function()
+		while ctx.alive() do
+			lSrc:Set(SRC[Utility.Money.src] or "-")
+			task.wait(2)
+		end
+	end)
+	mBar:Button({ Name = "Reset session earnings", Callback = function() Utility.ResetSession(); win:Notify("Session earnings reset", 2) end })
 	local mAfk = tUtil:Module({ Name = "Anti AFK", Default = true, Hidden = true, Callback = function(on) Utility.AntiAfk = on end })
 	safe("utility", Utility.Start)
 
