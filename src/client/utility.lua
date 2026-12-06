@@ -102,7 +102,7 @@ local function parseMoney(str)
 	if not n then return nil end
 	return tonumber(n) * (SUFFIX[suf] or 1)
 end
-local P = { key = nil, label = nil, lastFind = -99 }
+local P = { path = nil, label = nil, lastFind = -99, lastHunt = -99 }
 local function attrStolen(inst)
 	if not inst then return nil end
 	local ok, at = pcall(inst.GetAttributes, inst)
@@ -110,33 +110,102 @@ local function attrStolen(inst)
 	for k, v in pairs(at) do if type(v) == "number" and k:lower():find("stolen", 1, true) then return v end end
 	return nil
 end
+local function shown(l) local ok, t = pcall(function() return l.ContentText end); return (ok and t ~= "" and t) or l.Text end
+-- the phone panel: a label reading "Stolen Money" (any case, rich text ok); its value is a money-looking label next to it
 local function findPhoneLabel()
 	local pg = lp:FindFirstChild("PlayerGui")
 	if not pg then return nil end
 	for _, d in ipairs(pg:GetDescendants()) do
-		if d:IsA("TextLabel") and d.Text:lower():gsub("%s+", " ") == "stolen money" then
+		if d:IsA("TextLabel") and shown(d):lower():gsub("%s+", " "):find("stolen money", 1, true) then
 			for _, sib in ipairs(d.Parent:GetChildren()) do
-				if sib ~= d and sib:IsA("TextLabel") and parseMoney(sib.Text) then return sib end
+				if sib ~= d and sib:IsA("TextLabel") and parseMoney(shown(sib)) then return sib end
+			end
+			for _, sib in ipairs(d.Parent:GetDescendants()) do
+				if sib ~= d and sib:IsA("TextLabel") and parseMoney(shown(sib)) then return sib end
 			end
 		end
 	end
 	return nil
 end
+-- walks the player-data table (3 levels) for a number; path = list of keys
+local function getPath(t, path)
+	for _, k in ipairs(path) do
+		if type(t) ~= "table" then return nil end
+		t = rawget(t, k)
+	end
+	return type(t) == "number" and t or nil
+end
+local function walk(t, depth, prefix, seen, fn)
+	if depth > 3 or seen[t] then return end
+	seen[t] = true
+	for k, v in pairs(t) do
+		if type(k) == "string" or type(k) == "number" then
+			local path = table.clone and table.clone(prefix) or { table.unpack(prefix) }
+			path[#path + 1] = k
+			if type(v) == "number" then fn(path, v)
+			elseif type(v) == "table" then walk(v, depth + 1, path, seen, fn) end
+		end
+	end
+end
+local function pathStr(path) local o = {}; for _, k in ipairs(path) do o[#o + 1] = tostring(k) end; return table.concat(o, ".") end
+-- finds the exact field: first a key that says "stolen", else a number that rounds to what the phone shows
+local function hunt(d, phoneVal)
+	local byName, byValue, nValue = nil, nil, 0
+	local tol = phoneVal and (phoneVal >= 1e6 and 5000 or (phoneVal >= 1e3 and 5 or 0.5)) or 0
+	walk(d, 1, {}, {}, function(path, v)
+		local last = tostring(path[#path]):lower()
+		if not byName and last:find("stolen", 1, true) then byName = path end
+		if phoneVal and phoneVal > 0 and last ~= "money" and math.abs(v - phoneVal) <= tol then byValue = path; nValue = nValue + 1 end
+	end)
+	if byName then return byName end
+	if nValue == 1 then return byValue end
+	return nil
+end
 local function readPending()
+	if not (P.label and P.label.Parent) and os.clock() - P.lastFind > 10 then P.lastFind = os.clock(); P.label = findPhoneLabel() end
+	local phoneVal = P.label and P.label.Parent and parseMoney(shown(P.label)) or nil
 	local d = M.data
 	if d and isData(d) then
-		if P.key and type(rawget(d, P.key)) == "number" then M.pendSrc = "game data"; return d[P.key] end
-		for k, v in pairs(d) do
-			if type(k) == "string" and type(v) == "number" and k:lower():find("stolen", 1, true) then P.key = k; M.pendSrc = "game data"; return v end
+		if not P.path and os.clock() - P.lastHunt > 5 then P.lastHunt = os.clock(); P.path = hunt(d, phoneVal) end
+		if P.path then
+			local v = getPath(d, P.path)
+			if v then M.pendSrc = "game data (" .. pathStr(P.path) .. ")"; return v end
+			P.path = nil
 		end
 	end
 	local ch = lp.Character
 	local v = attrStolen(lp) or attrStolen(ch) or attrStolen(ch and ch:FindFirstChild("HumanoidRootPart"))
 	if v then M.pendSrc = "attribute"; return v end
-	if not (P.label and P.label.Parent) and os.clock() - P.lastFind > 10 then P.lastFind = os.clock(); P.label = findPhoneLabel() end
-	if P.label and P.label.Parent then M.pendSrc = "phone"; return parseMoney(P.label.Text) end
-	M.pendSrc = "not found yet"
+	if phoneVal then M.pendSrc = "phone (rounded)"; return phoneVal end
+	M.pendSrc = P.label and "phone found, value unreadable" or "not found yet"
 	return nil
+end
+
+-- report for when it cannot be found: copied to the clipboard by the Info bar's button
+function U.StolenReport()
+	local out = { "Feyzi stolen-money report", "source now: " .. tostring(M.pendSrc) }
+	local pg = lp:FindFirstChild("PlayerGui")
+	if pg then
+		for _, x in ipairs(pg:GetDescendants()) do
+			if x:IsA("TextLabel") and shown(x):lower():find("stolen", 1, true) then
+				out[#out + 1] = ("label %s = %q"):format(x:GetFullName(), shown(x))
+				for _, sib in ipairs(x.Parent:GetDescendants()) do
+					if sib:IsA("TextLabel") and sib ~= x then out[#out + 1] = ("  near %s = %q"):format(sib.Name, shown(sib):sub(1, 60)) end
+				end
+			end
+		end
+	end
+	local ch = lp.Character
+	for _, inst in ipairs({ lp, ch, ch and ch:FindFirstChild("HumanoidRootPart") }) do
+		local ok, at = pcall(inst.GetAttributes, inst)
+		if ok then for k, v in pairs(at) do out[#out + 1] = ("attr %s.%s = %s"):format(inst.Name, k, tostring(v)) end end
+	end
+	if M.data then
+		walk(M.data, 1, {}, {}, function(path, v) if #out < 400 then out[#out + 1] = ("data %s = %s"):format(pathStr(path), tostring(v)) end end)
+	else
+		out[#out + 1] = "player data table not found"
+	end
+	return table.concat(out, "\n")
 end
 
 -- runs twice a second whether the bar is shown or not, so the session total is right when you turn the bar on later
