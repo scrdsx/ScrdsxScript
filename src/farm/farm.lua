@@ -32,6 +32,8 @@ local R = {
 	bomb = "e35f3474-9e22-4fe4-9f0a-48a303241bf1",     -- (bombTool, Vector3 target)
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
+	code = "97e00e27-b844-4234-90e0-ebbe17230213",     -- (SafeKeypad model, digits typed so far): "6", "69", "697", "6977"
+	sell = "01984919-e615-45c8-af2a-7616588a51f9",     -- (itemName, "Dealer"): sells that item stack, from the car next to a dealer
 	hit = "8ac30d9c-afab-4c0d-8dd5-418e827190ed",      -- (): one punch; 5-7 of them ~0.5 s apart break a bank "Destroyable Door"
 	buy = "58d2b4de-4a76-4fdd-ae1b-8cbf62946a6c",      -- ("Bomb", "Dealer"): works from the car seat next to a dealer (big run)
 	equip = "34d67b1e-49a7-4709-9294-16ebc64b1fc6",    -- ("Bomb"): puts the bomb in your hand
@@ -162,6 +164,11 @@ function Farm.Tap(r, ...)
 		learn("buy", r.Name)
 	elseif a == "Bomb" and n == 1 then
 		learn("equip", r.Name)
+	elseif typeof(a) == "Instance" and a.Name == "SafeKeypad" and type(b) == "string" and b:match("^%d+$") then
+		learn("code", r.Name)
+		if #b >= 4 then Farm.SeenCodes = Farm.SeenCodes or {}; Farm.SeenCodes[a] = b; flog(("seen code %s on %s"):format(b, a:GetFullName())) end
+	elseif (a == "Gold" or a == "Jewelry") and b == "Dealer" then
+		learn("sell", r.Name)
 	end
 end
 
@@ -847,37 +854,122 @@ keypadReport = function(pad, safe)
 	out[#out + 1] = "players near: " .. (#near > 0 and table.concat(near, ",") or "none")
 	return table.concat(out, " ")
 end
-local function useKeypad(pad, safe, label)
-	for attempt = 1, 2 do
-		check()
-		local model = pad.Parent
-		grants[model] = nil
-		-- somebody else is typing on it: wait for them to finish or give up
-		local busy = os.clock()
-		while type(model:GetAttribute("Input")) == "string" and model:GetAttribute("Input") ~= "" and os.clock() - busy < 6 do
-			say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
+-- THE CODE: the recorded farm types it digit by digit on the code remote and the server answers with the grant when it is right;
+-- the 4 digits change per server and the recording does not show where it read them. So every 4-digit number the client can
+-- see near the jeweler is a candidate (texts, values, attributes, memory tables with a "code" key), all written to
+-- feyzi_keypad_dump.txt, and tried nearest-first until one is granted.
+local function codeCandidates(safe, model)
+	local list, seen, dump = {}, {}, {}
+	local origin = safe:GetPivot().Position
+	local function add(code, where, pos, bonus)
+		code = tostring(code)
+		local c = code:match("^%s*(%d%d%d%d)%s*$") or code:match("[Cc]ode%D*(%d%d%d%d)")
+		dump[#dump + 1] = where .. " = " .. code:sub(1, 80)
+		if not c then return end
+		local d = pos and (pos - origin).Magnitude or 500
+		local score = d - (bonus or 0)
+		if not seen[c] or score < seen[c].score then
+			if not seen[c] then list[#list + 1] = c end
+			seen[c] = { score = score, where = where }
 		end
-		say(label .. ": keypad")
-		interact(pad, "keypad", "start")
+	end
+	local function posOf(x)
+		local b = x:FindFirstAncestorWhichIsA("BasePart") or (x:IsA("BasePart") and x)
+		if b then return b.Position end
+		local m = x:FindFirstAncestorWhichIsA("Model")
+		if m then local ok, cf = pcall(m.GetPivot, m); if ok then return cf.Position end end
+		return nil
+	end
+	local function scan(root, bonus)
+		if not root then return end
+		for _, x in ipairs(root:GetDescendants()) do
+			local ok = pcall(function()
+				if x:IsA("TextLabel") or x:IsA("TextBox") or x:IsA("TextButton") then
+					if x.Text:find("%d%d%d%d") then add(x.Text, x:GetFullName(), posOf(x), bonus) end
+				elseif x:IsA("StringValue") or x:IsA("IntValue") or x:IsA("NumberValue") then
+					add(x.Value, x:GetFullName(), posOf(x), bonus + 20)
+				end
+				for k, v in pairs(x:GetAttributes()) do
+					if (type(v) == "string" or type(v) == "number") and tostring(v):find("^%d%d%d%d$") then add(v, x:GetFullName() .. "@" .. k, posOf(x), bonus + 30) end
+				end
+			end)
+			if not ok then end
+		end
+	end
+	scan(model, 100)
+	scan(safe, 80)
+	scan(path("Robberies", "JewelleryStore"), 40)
+	scan(path("Buildings", "Jeweler"), 20)
+	-- memory: tables holding this keypad / safe next to a 4-digit value, or a "code" key
+	if type(getgc) == "function" then
+		pcall(function()
+			for _, t in ipairs(getgc(true)) do
+				if type(t) == "table" then
+					local okc, c = pcall(rawget, t, "code")
+					if not okc then c = nil end
+					if c == nil then local okC, C = pcall(rawget, t, "Code"); if okC then c = C end end
+					if (type(c) == "string" or type(c) == "number") and tostring(c):find("^%d%d%d%d$") then
+						local tag = "gc table"
+						for k, v in pairs(t) do if v == model or v == safe or (type(v) == "string" and (v == safe.Name or v == model.Name)) then tag = "gc table with " .. tostring(k); break end end
+						add(c, tag, tag ~= "gc table" and origin or nil, tag ~= "gc table" and 200 or 0)
+					end
+				end
+			end
+		end)
+	end
+	if Farm.SeenCodes and Farm.SeenCodes[model] then add(Farm.SeenCodes[model], "typed by another script", origin, 1000) end
+	table.sort(list, function(a, b) return seen[a].score < seen[b].score end)
+	pcall(function()
+		if writefile then
+			local lines = { "keypad " .. model:GetFullName(), "candidates (best first):" }
+			for _, c in ipairs(list) do lines[#lines + 1] = ("  %s  <- %s"):format(c, seen[c].where) end
+			lines[#lines + 1] = "every number text / value seen:"
+			for _, d in ipairs(dump) do lines[#lines + 1] = "  " .. d end
+			writefile("feyzi_keypad_dump.txt", table.concat(lines, string.char(10)))
+		end
+	end)
+	return list, seen
+end
+local function typeCode(model, code)
+	for i = 1, #code do
+		fire("code", model, code:sub(1, i))
+		task.wait(0.11)
+	end
+end
+local function useKeypad(pad, safe, label)
+	check()
+	local model = pad.Parent
+	-- somebody else is typing on it: wait for them to finish or give up
+	local busy = os.clock()
+	while type(model:GetAttribute("Input")) == "string" and model:GetAttribute("Input") ~= "" and os.clock() - busy < 6 do
+		say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
+	end
+	if not remote("code") then flog("code remote missing"); return false end
+	local list, seen = codeCandidates(safe, model)
+	flog(("%s: %d code candidate(s)%s"):format(label, #list, #list > 0 and (": " .. table.concat(list, " ", 1, math.min(#list, 8))) or " (see feyzi_keypad_dump.txt)"))
+	for n, code in ipairs(list) do
+		if n > 12 then break end
+		check()
+		grants[model] = nil
+		say(("%s: typing %s"):format(label, code))
+		if (model:GetAttribute("Input") or "") ~= "" then fire("code", model, ""); task.wait(0.15) end
+		typeCode(model, code)
 		local t = os.clock()
-		while not grants[model] and os.clock() - t < 4 do check(); task.wait(0.05) end
-		flog(("%s: keypad %s after %.1f s"):format(label, grants[model] and "granted" or "NOT granted", os.clock() - t))
-		if not grants[model] then
-			flog(label .. ": " .. keypadReport(pad, safe))
-			-- the server ignores the keypad: that safe is on cooldown (or someone else owns the robbery); a second try never worked
-			interact(pad, "keypad", "cancel")
+		while not grants[model] and os.clock() - t < 0.8 do check(); task.wait(0.05) end
+		if grants[model] then
+			flog(("%s: code %s accepted (%s)"):format(label, code, seen[code].where))
+			-- the recorded run: the game sends the code-done call ~1.5 s after the grant, the safe opens 0.5 s later
+			t = os.clock()
+			while not isOpen(safe) and os.clock() - t < 1.7 do check(); task.wait(0.1) end
+			if not isOpen(safe) then fire("submit") end
+			t = os.clock()
+			while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
+			if isOpen(safe) then flog(label .. ": opened"); return true end
+			flog(label .. ": granted but still shut")
 			return false
 		end
-		task.wait(0.5)
-		say(label .. ": entering the code")
-		fire("submit")
-		task.wait(0.1)
-		interact(pad, "keypad", "cancel")
-		t = os.clock()
-		while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
-		if isOpen(safe) then flog(label .. ": opened"); return true end
-		flog(label .. ": still shut (attempt " .. attempt .. ")")
 	end
+	flog(label .. ": no code worked. " .. keypadReport(pad, safe))
 	return false
 end
 
@@ -1324,6 +1416,7 @@ end }
 local DEALER_STOPS = {
 	{ near = V(-1404.4, 3.4, 3184.9), land = V(-1404.6, 3.4, 3150.6), slide = V(-1404.4, 3.4, 3184.9) },
 	{ near = V(-996.8, 2.6, 2847.4), land = V(-996.8, 2.6, 2847.4) },
+	{ near = V(-517.5, 3.2, 3818.1), land = V(-517.5, 3.2, 3818.1) }, -- the jeweler's nearest; sold from here 1 s after landing
 }
 local function slideCar(to)
 	local m = car()
@@ -1339,9 +1432,9 @@ local function slideCar(to)
 	for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
 end
 JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
-	local gold = goldCount()
+	local gold = goldCount() + countItem("jewelry")
 	local needBombs = math.max(0, (bombsWanted or 0) - bombCount())
-	if gold < 1 and needBombs < 1 then flog("sell: no gold on you, nothing to buy"); return "skip" end
+	if gold < 1 and needBombs < 1 then flog("sell: no gold or jewelry on you, nothing to buy"); return "skip" end
 	if not seated() then enterCar() end
 	local d = nearestDealer()
 	if not d then error("no dealer is loaded near you", 0) end
@@ -1358,20 +1451,20 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 	end
 	local cash0 = money()
 	if gold > 0 then
-		say(("Dealer: selling %d gold"):format(gold))
-		local t = os.clock()
-		while goldCount() > 0 and os.clock() - t < 4 do check(); task.wait(0.1) end
-		if goldCount() > 0 and ID.dealer then
-			-- not sold by just standing there: talk to the dealer once (start, stop) and give it a moment
-			interact(d, "dealer", "start"); task.wait(0.3); interact(d, "dealer", "stop")
-			t = os.clock()
-			while goldCount() > 0 and os.clock() - t < 3 do check(); task.wait(0.1) end
-			interact(d, "dealer", "cancel")
-			closeShop()
+		say(("Dealer: selling %d gold / jewelry"):format(gold))
+		task.wait(0.6) -- the recorded farm sells ~1 s after landing
+		local function left() return goldCount() + countItem("jewelry") end
+		for _ = 1, 3 do
+			check()
+			if countItem("gold") > 0 then fire("sell", "Gold", "Dealer") end
+			task.wait(0.05)
+			if countItem("jewelry") > 0 then fire("sell", "Jewelry", "Dealer") end
+			local t = os.clock()
+			while left() > 0 and os.clock() - t < 1.5 do check(); task.wait(0.1) end
+			if left() == 0 then break end
 		end
-		local left = goldCount()
-		flog(("sell: gold %d -> %d, money %s -> %s"):format(gold, left, tostring(cash0), tostring(money())))
-		if left > 0 then notify(("Dealer: %d gold did not sell (send me feyzi_farm_log.txt)"):format(left), "warn") end
+		flog(("sell: gold+jewelry %d -> %d, money %s -> %s"):format(gold, left(), tostring(cash0), tostring(money())))
+		if left() > 0 then notify(("Dealer: %d item(s) did not sell (send me feyzi_farm_log.txt)"):format(left()), "warn") end
 	end
 	-- one buy at a time, and only the next one after the server answered (bomb count up or money down); a bomb is 1125
 	local b0, bought, misses, cashSeen = bombCount(), 0, 0, false
