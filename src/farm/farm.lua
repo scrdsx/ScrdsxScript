@@ -673,6 +673,22 @@ local function waitLoot(folder, timeout)
 	return false
 end
 -- collect every enabled pile of `folder`: stand at the nearest one, quick-loot everything in reach, repeat
+-- pick up from where you stand (no walking to piles): rounds of the quick loot until nothing is left in reach or the time is up
+local function lootHere(folder, label, secs)
+	local t = os.clock()
+	while os.clock() - t < secs do
+		check()
+		if not anyEnabled(folder) then return end
+		say(label .. ": looting from here")
+		local ok = Loot.Run(true)
+		if ok then
+			task.wait(0.1)
+			while Loot.Busy do check(); task.wait(0.1) end
+		else
+			task.wait(0.4)
+		end
+	end
+end
 local function lootAll(folder, label)
 	local t, tries = os.clock(), 0
 	while os.clock() - t < 45 and tries < 14 do
@@ -1309,6 +1325,12 @@ local ROUTE = {
 	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
 	bankDoor1Back = V(-1241.3, 7.7, 3123.5),
 	bankDoor2 = V(-1246.9, 7.6, 3114.2), bankDoor2Loot = { V(-1246.4, 9.0, 3111.2), V(-1246.5, 7.7, 3102.9), V(-1245.9, 7.7, 3099.4), V(-1235.0, 7.6, 3100.6) },
+	-- their walk from the cover to the loot (16.05-17.04 s): down the corridor, then the two stops at the vault; they stand on the last
+	-- one and pick up from there for ~6 s
+	bankLootIn = {
+		{ V(-1243.3, 7.8, 3161.4) }, { V(-1243.4, 7.7, 3154.1) }, { V(-1243.5, 7.6, 3145.9) }, { V(-1243.6, 7.9, 3137.7) },
+		{ V(-1243.7, 7.7, 3132.7) }, { V(-1243.7, 7.7, 3130.9) }, { V(-1247.6, 7.7, 3124.5) }, { V(-1250.0, 7.6, 3120.7) },
+	},
 	-- their way back: along the corridor, round the outside, up onto the roof and into the car
 	bankOut = {
 		{ V(-1241.6, 7.8, 3165.4) }, { V(-1236.7, 7.8, 3165.1) }, { V(-1229.5, 7.8, 3164.7) },
@@ -1499,7 +1521,10 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	end
 	if not errMsg then
 		waitLoot(bank, 8)
-		lootNear(bank, "Bank", 70) -- every pile is enabled when the vault opens; the walk goes through walls and doors
+		-- their loot: down the corridor and stand on the last stop (they pick up from there for ~6 s), then whatever is left
+		route(ROUTE.bankLootIn, "Bank: to the loot (their route)", 75, true)
+		lootHere(bank, "Bank", 9)
+		lootNear(bank, "Bank", 25)
 		-- last resort for piles the server refused (a room behind a shut door): break the nearest door once, then loot again
 		local tries = 0
 		while anyEnabled(bank) and tries < 2 do
