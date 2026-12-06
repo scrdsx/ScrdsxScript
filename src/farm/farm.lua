@@ -28,7 +28,7 @@ local Farm = {
 	-- body where the car landed and the club bomb flew from the roof. Root is 3 st above the feet, so 4.5 = root 1.5 under the floor.
 	-- 7 st: root ~4 under the floor, the head does not show (v1.9.24). Collecting runs from under the floor beneath the piles, so the bank doors never
 	-- have to be broken; the bomb throw / punches come up first. History: deeper (24 st) and 4.5 st were followed by the server keeping the body at the car.
-	Hide = true, HideWalk = 7, HideLoot = 7, -- body kept under the floor while walking / collecting (studs below where the route puts you)
+	Hide = true, HideWalk = 7, HideLoot = 7, HideThrow = 4.5, -- the bomb is thrown with the head just showing (like the other script); a rejected throw comes up -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, MaxClimb = 800, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
@@ -465,11 +465,13 @@ local holdCar, pin -- CFrames, or nil
 -- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
 -- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
 local walking, lootHideOff, parkHold, lootSession = false, false, false, false
+local throwHideUntil = 0
 local hideSuspend = false -- getting into the car happens on the surface
 local keypadHide, keypadHideOff = false, false -- typing the safe code from under the floor (falls back to above ground when nothing is granted)
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
 local function hideOffset()
 	if hideSuspend then return 0 end
+	if Farm.Hide and throwHideUntil > os.clock() then return Farm.HideThrow end
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
@@ -1431,6 +1433,7 @@ end
 local function throwBomb(at, label)
 	for attempt = 1, 5 do
 		check()
+		throwHideUntil = attempt == 1 and os.clock() + 8 or 0 -- first try from low in the floor, a rejected throw comes up
 		local tool = holdBomb()
 		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
 		-- face the target first: the body keeps looking along the last walked route step otherwise, and the bomb leaves the hand
@@ -1442,7 +1445,6 @@ local function throwBomb(at, label)
 		end
 		standSolid()
 		task.wait(0.5 + attempt * 0.4)
-		if Farm.Hide and attempt == 1 then task.wait(1.0) end -- came up from under the floor: let the server see it before the throw
 		do
 			-- the body and the pinned spot must agree before the throw: the club log read the body 520 st from the target (the bomb is
 			-- thrown from where the SERVER has you) while the pin said 7 st
@@ -1509,6 +1511,7 @@ local function throwBomb(at, label)
 			Farm.BombAt = at
 			return
 		end
+		throwHideUntil = 0
 		flog(label .. ": the server did not take the throw: " .. bombReport())
 		flog(("%s: target %.0f,%.0f,%.0f; server pushed meanwhile: %s"):format(label, at.X, at.Y, at.Z, incomingSince(Farm.ThrowAt or 0)))
 		flog(("%s: on screen meanwhile: %s | my attrs: %s"):format(label, #(Farm.LastToasts or {}) > 0 and table.concat(Farm.LastToasts, " / ") or "nothing", (function()
@@ -2042,7 +2045,7 @@ lootNear = lootSessionOf(function(folder, label, maxSecs)
 		local near = {}
 		for _, p in ipairs(list) do if (p.Position - (best + eff)).Magnitude <= REACH then near[#near + 1] = p end end
 		local c1 = Loot.Count
-		Loot.MaxRounds = 2
+		Loot.MaxRounds = 1
 		if Loot.Run(true) then
 			task.wait(0.1)
 			while Loot.Busy do check(); task.wait(0.1) end
@@ -2056,6 +2059,14 @@ lootNear = lootSessionOf(function(folder, label, maxSecs)
 		for _, p in ipairs(near) do
 			-- a spot that took nothing at all: those piles cannot be had from here (or at all), do not come back to them
 			if p:GetAttribute("Enabled") == true then skip[p] = (skip[p] or 0) + (took == 0 and 2 or 1) end
+		end
+		if took == 0 then
+			-- nothing from the best spot: what is left is behind a door the server keeps shut (door rooms gave 0 from under the floor in the
+			-- last run). Stop the pass here and let the door route have the time instead of 12 s per dead stand-point.
+			local n = {}
+			for _, p in ipairs(near) do n[#n + 1] = ("%s@%.0f,%.0f,%.0f"):format(p:GetFullName():sub(-34), p.Position.X, p.Position.Y, p.Position.Z) end
+			flog(label .. ": unreachable from here: " .. table.concat(n, " | ", 1, math.min(#n, 4)))
+			return not anyEnabled(folder)
 		end
 	end
 	return not anyEnabled(folder)
@@ -2255,10 +2266,10 @@ JOBS.bank = { name = "Bank · vault", run = function()
 			end
 			flog(("Bank: piles left after the under-floor pass: %s"):format(tostring(anyEnabled(bank))))
 		end
-		if anyEnabled(bank) and os.clock() - tBlast < 40 then
+		if anyEnabled(bank) and os.clock() - tBlast < 55 then
 			local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
 			if open1 then lootStops(ROUTE.bankDoor1Loot, "Bank door 1") end
-			if anyEnabled(bank) and os.clock() - tBlast < 55 then
+			if anyEnabled(bank) and os.clock() - tBlast < 70 then
 				walk(ROUTE.bankDoor1Back - Vector3.new(0, 3, 0), "Bank: back to the vault", 75, true)
 				local open2 = punchDoor(bank, ROUTE.bankDoor2, "Bank door 2")
 				if open2 then lootStops(ROUTE.bankDoor2Loot, "Bank door 2") end
