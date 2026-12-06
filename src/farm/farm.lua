@@ -233,6 +233,7 @@ local function sleep(s)
 end
 local Stop = {} -- error value used to unwind a run when it is stopped
 local findInv -- defined with the bomb helpers
+local robbedState -- defined before runOnce
 local function check() if not alive() then error(Stop, 0) end end
 
 local function char() return lp.Character end
@@ -830,11 +831,11 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 	leaveCar()
 	route(ROUTE.toStorage, "Jeweler: to the storage safe")
 	local errs = {}
-	if Farm.Storage then
+	if Farm.PlanStorage ~= false and Farm.Storage then
 		local ok, e = pcall(robSafe, "StorageSafe", "Storage safe")
 		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
 	end
-	if Farm.Office then
+	if Farm.PlanOffice ~= false and Farm.Office then
 		route(ROUTE.storageToOffice, "Jeweler: to the office")
 		local ok, e = pcall(robSafe, "OfficeSafe", "Office safe")
 		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
@@ -1109,14 +1110,41 @@ local function park()
 end
 
 -- one full run -----------------------------------------------------------------------------------------------------------------
+-- true = opened / robbed (cooldown), false = closed and ready, nil = not loaded (unknown)
+robbedState = function(...)
+	local x = path(...)
+	if not x then return nil end
+	if x:GetAttribute("Opened") == true or x:GetAttribute("Robbed") == true then return true end
+	local v = x:FindFirstChild("Opened")
+	if v and v:IsA("BoolValue") and v.Value then return true end
+	-- an open vault / safe whose loot is gone or still lying there also counts as robbed
+	for _, d in ipairs(x:GetDescendants()) do
+		if d:GetAttribute("Opened") == true then return true end
+	end
+	return false
+end
 local function runOnce()
 	local plan = {}
 	local bombsNeeded = (Farm.Bank and 1 or 0) + (Farm.Club and 1 or 0)
 	local have = bombCount()
 	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.buy, arg = bombsNeeded - have } end
-	if Farm.Storage or Farm.Office then plan[#plan + 1] = { job = JOBS.jeweler } end
-	if Farm.Bank then plan[#plan + 1] = { job = JOBS.bank } end
-	if Farm.Club then plan[#plan + 1] = { job = JOBS.club } end
+	-- skip what is already robbed (on cooldown) instead of flying there for nothing; when it is not loaded we cannot tell, so it is tried
+	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true
+	local wantOffice = Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true
+	local skipped = {}
+	if Farm.Storage and not wantStorage then skipped[#skipped + 1] = "storage safe" end
+	if Farm.Office and not wantOffice then skipped[#skipped + 1] = "office safe" end
+	if wantStorage or wantOffice then plan[#plan + 1] = { job = JOBS.jeweler, storage = wantStorage, office = wantOffice } end
+	if Farm.Bank then
+		if robbedState("Robberies", "BankRobbery") == true then skipped[#skipped + 1] = "bank" else plan[#plan + 1] = { job = JOBS.bank } end
+	end
+	if Farm.Club then
+		if robbedState("Robberies", "Club Robbery", "Club") == true then skipped[#skipped + 1] = "club" else plan[#plan + 1] = { job = JOBS.club } end
+	end
+	if #skipped > 0 then
+		flog("already robbed, skipped: " .. table.concat(skipped, ", "))
+		notify("Already robbed (cooldown), skipping: " .. table.concat(skipped, ", "), "info")
+	end
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
 	if Farm.Park then names[#names + 1] = "Park under the map" end
@@ -1130,6 +1158,7 @@ local function runOnce()
 			O.Mark(i, "skip")
 			notify(p.job.name .. ": skipped, no bomb", "warn")
 		else
+			Farm.PlanStorage, Farm.PlanOffice = p.storage, p.office
 			local ok, err = pcall(p.job.run, p.arg)
 			if ok then
 				O.Mark(i, "done")
