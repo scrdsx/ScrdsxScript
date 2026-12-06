@@ -505,6 +505,15 @@ local function startLoops()
 				for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = down; p.AssemblyAngularVelocity = ZERO end
 			end
 		end
+		-- FALL NET: an ejection or a rollback at flight height ends in a fall from 800 st (100 hp -> 15 -> dead, twice in the 15:42 log).
+		-- While the farm runs and nothing holds the body, the fall speed is capped so the landing cannot hurt.
+		if Farm.Running then
+			local hh, hm = hrp(), hum()
+			if hh and hm and not hm.SeatPart and not pin then
+				local v = hh.AssemblyLinearVelocity
+				if v.Y < -40 then hh.AssemblyLinearVelocity = Vector3.new(v.X, -28, v.Z) end
+			end
+		end
 		-- watch the collecting rounds: two hidden rounds in a row that took nothing = the pickup does not work from down there
 		local busy = Loot.Busy == true
 		if busy and not wasBusy then busyCount0, busyHidden = Loot.Count, Farm.Hide and not lootHideOff end
@@ -698,11 +707,24 @@ fly = function(dest, label)
 	-- THE LEASH: every step waits until the character is really beside the seat again before the car moves on. Flights over ~1500 st
 	-- (1855, 1926 and 2200 st in the last logs, all thrown out) left the character far behind: seated=true is only the local
 	-- state, the body arrives later (up to 3 s) or never, and it then fell from the climb height (65 hp, then the void).
+	-- out of the seat while flying: put the car right under wherever the body is and sit again (also from inside the waits, so a body that
+	-- was thrown out or rolled back never just hangs / falls until the next step looks at it)
+	local function rescueOnce()
+		local r, st, h = hrp(), seat(), hum()
+		if not (r and st and h) or seated() then return end
+		holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+		task.wait(0.05)
+		pcall(function() st:Sit(h) end)
+		interact(st, "seat", "start")
+		task.wait(0.05)
+		interact(st, "seat", "stop")
+	end
 	local function leash(maxwait)
 		local t0 = os.clock()
 		while os.clock() - t0 < maxwait do
 			local r, st = hrp(), seat()
 			if r and st and seated() and (r.Position - st.Position).Magnitude < 25 then return true end
+			if not seated() then rescueOnce() end
 			task.wait(0.05)
 		end
 		return false
@@ -740,7 +762,7 @@ fly = function(dest, label)
 	do
 		local cx, cz = from.X, from.Z
 		local dx, dz = over.X - cx, over.Z - cz
-		local n = math.max(1, math.ceil(math.sqrt(dx * dx + dz * dz) / 300))
+		local n = math.max(1, math.ceil(math.sqrt(dx * dx + dz * dz) / 250))
 		for i = 1, n do
 			check()
 			if not seated() then
@@ -759,7 +781,7 @@ fly = function(dest, label)
 				if not seated() then holdCar = nil; error("thrown out of the car during the flight", 0) end
 			end
 			holdCar = CFrame.new(Vector3.new(cx + dx * i / n, top, cz + dz * i / n)) * rot
-			task.wait(0.12)
+			task.wait(0.3) -- ~800 st/s on average: the long flights that were thrown out / rolled back ran at 2500
 			if not leash(1.5) and seated() then
 				local okL = leash(3)
 				if not okL then flog(("hop %d/%d: the character is not following (%.0f st behind)"):format(i, n, (function() local r, st = hrp(), seat(); return (r and st) and (r.Position - st.Position).Magnitude or -1 end)())) end
@@ -832,7 +854,7 @@ fly = function(dest, label)
 		-- the car jumps hundreds of studs in one frame and the character follows over the network: on a slow second it is still on its way
 		-- (243 st behind in the last park flight). Give it up to 3 s to arrive and sit before anything is "rescued"
 		local waited = 0
-		while not seated() and waited < 3 do task.wait(0.1); waited = waited + 0.1 end
+		while not seated() and waited < 3 do rescueOnce(); task.wait(0.1); waited = waited + 0.1 end
 		if waited > 0 then flog(("character caught up after %.1f s: seated=%s"):format(waited, tostring(seated()))) end
 		local r = hrp()
 		local sp = seat()
