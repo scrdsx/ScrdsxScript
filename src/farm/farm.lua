@@ -1476,7 +1476,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	local errMsg
 	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
 		throwBomb(ROUTE.bankBomb, "Bank")
-		walkCover(ROUTE.bankCover, ROUTE.bankBomb, "Bank", "Bank: out of the blast", 1.0) -- recorded: 1.05 s
+		walkCover(ROUTE.bankCover, ROUTE.bankBomb, "Bank", "Bank: out of the blast", 1.3) -- recorded: 1.05 s; 0.77 s did nothing (first call dead, the second one 8 s later blew)
 		detonate(function()
 			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
 			return vaultDoor ~= nil and vaultDoor:GetAttribute("Opened") == true
@@ -1878,20 +1878,36 @@ local bankReady
 robbedState = function(...)
 	local x = path(...)
 	if not x then return nil end
-	if x:GetAttribute("Opened") == true or x:GetAttribute("Robbed") == true then return true end
+	if x:GetAttribute("Opened") == true or x:GetAttribute("Robbed") == true or x:GetAttribute("Destroyed") == true or x:GetAttribute("RobberyDisabled") == true then return true end
 	local v = x:FindFirstChild("Opened")
 	if v and v:IsA("BoolValue") and v.Value then return true end
 	-- an open vault / safe whose loot is gone or still lying there also counts as robbed
 	for _, d in ipairs(x:GetDescendants()) do
-		if d:GetAttribute("Opened") == true then return true end
+		if d:GetAttribute("Opened") == true or d:GetAttribute("Destroyed") == true then return true end
 	end
 	return false
+end
+-- what the game itself says about each robbery, in the log before every run (the jeweler store carries RobberyDisabled=true while it
+-- is on cooldown, the club shows Destroyed=true after a blast, the bank vault Opened / Enabled)
+local function attrLine(...)
+	local x = path(...)
+	if not x then return table.concat({ ... }, ".") .. ": not loaded" end
+	local a = {}
+	for k, v in pairs(x:GetAttributes()) do a[#a + 1] = k .. "=" .. tostring(v) end
+	table.sort(a)
+	return x.Name .. "{" .. table.concat(a, ",") .. "}"
+end
+local function storeDisabled()
+	local st = path("Robberies", "JewelleryStore")
+	return st ~= nil and st:GetAttribute("RobberyDisabled") == true
 end
 -- the bank's vault door carries Enabled: true while it can be blown, false from the moment the robbery closes (~40 s after the
 -- blast) until the cooldown is over; Opened alone goes back to false at that moment, so it cannot tell "robbed" from "ready"
 bankReady = function()
 	local v = path("Robberies", "BankRobbery", "VaultDoor")
 	if not v then return nil end
+	local root = path("Robberies", "BankRobbery")
+	if root and (root:GetAttribute("RobberyDisabled") == true or root:GetAttribute("Destroyed") == true) then return false end
 	if v:GetAttribute("Opened") == true then return false end
 	if v:GetAttribute("Enabled") == false then return false end
 	return true
@@ -1903,8 +1919,10 @@ local function runOnce()
 	flog("bombs: " .. bombReport())
 	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.sell, arg = bombsNeeded, first = true } end
 	-- skip what is already robbed (on cooldown) instead of flying there for nothing; when it is not loaded we cannot tell, so it is tried
-	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true and not coolActive("StorageSafe")
-	local wantOffice = Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true and not coolActive("OfficeSafe")
+	flog("state: " .. attrLine("Robberies", "BankRobbery") .. " " .. attrLine("Robberies", "BankRobbery", "VaultDoor") .. " " .. attrLine("Robberies", "JewelleryStore") .. " " .. attrLine("Robberies", "JewelleryStore", "Safes", "StorageSafe") .. " " .. attrLine("Robberies", "Club Robbery") .. " " .. attrLine("Robberies", "Club Robbery", "Club"))
+	local storeOff = storeDisabled()
+	local wantStorage = Farm.Storage and not storeOff and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true and not coolActive("StorageSafe")
+	local wantOffice = Farm.Office and not storeOff and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true and not coolActive("OfficeSafe")
 	local skipped = {}
 	if Farm.Storage and not wantStorage then skipped[#skipped + 1] = "storage safe" end
 	if Farm.Office and not wantOffice then skipped[#skipped + 1] = "office safe" end
