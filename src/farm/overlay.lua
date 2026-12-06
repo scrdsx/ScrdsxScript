@@ -4,6 +4,7 @@
 --   route     : the next move drawn in the world (engine Beams between Attachments in Terrain): the car's lift / hop / drop as one
 --               broken line, a tracer from you to where you walk next, and a light pillar on the target. Nothing is drawn per frame in Lua.
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local lp = Players.LocalPlayer
 
@@ -16,6 +17,7 @@ local DONE = Color3.fromRGB(76, 217, 139)
 local FAIL = Color3.fromRGB(255, 90, 106)
 
 local gui, card, list, statusL, timerL, titleL
+local banner, bannerHead, bannerSub, bannerTime, bannerDot, bannerConn, bannerShown
 local rows = {}
 local steps, cur, t0 = {}, 0, nil
 local folder, att = nil, {}
@@ -40,7 +42,7 @@ local function corner(inst, r) new("UICorner", { CornerRadius = UDim.new(0, r) }
 local function build()
 	if gui then return end
 	gui = new("ScreenGui", { Name = tostring(math.random(1e6, 9e6)), ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 4, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, guiParent())
-	card = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 70), Size = UDim2.fromOffset(250, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	card = new("CanvasGroup", { GroupTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -18, 0, 70), Size = UDim2.fromOffset(250, 0), AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundColor3 = BG, BackgroundTransparency = .14, BorderSizePixel = 0, Visible = false }, gui)
 	corner(card, 10)
 	new("UIStroke", { Color = WHITE, Transparency = .9, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, card)
@@ -55,7 +57,73 @@ local function build()
 	new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 	statusL = new("TextLabel", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = "", TextColor3 = O.Color,
 		TextSize = 12, Font = Enum.Font.BuilderSans, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 2 }, card)
+	banner = new("CanvasGroup", { AnchorPoint = Vector2.new(.5, 0), Position = UDim2.new(.5, 0, 0, -40), Size = UDim2.fromOffset(330, 66), GroupTransparency = 1,
+		BackgroundColor3 = BG, BackgroundTransparency = .08, BorderSizePixel = 0, Visible = false }, gui)
+	corner(banner, 14)
+	new("UIStroke", { Color = Color3.fromRGB(255, 90, 106), Transparency = .55, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, banner)
+	bannerDot = new("Frame", { AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 18, .5, 0), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = FAIL, BorderSizePixel = 0 }, banner)
+	corner(bannerDot, 6)
+	bannerHead = new("TextLabel", { Position = UDim2.fromOffset(42, 11), Size = UDim2.new(1, -120, 0, 18), BackgroundTransparency = 1, Text = "WANTED", TextColor3 = WHITE,
+		TextSize = 14, Font = Enum.Font.BuilderSansBold, TextXAlignment = Enum.TextXAlignment.Left }, banner)
+	bannerSub = new("TextLabel", { Position = UDim2.fromOffset(42, 32), Size = UDim2.new(1, -120, 0, 22), BackgroundTransparency = 1, Text = "waiting for it to clear", TextColor3 = O.Color,
+		TextSize = 12, Font = Enum.Font.BuilderSans, TextXAlignment = Enum.TextXAlignment.Left }, banner)
+	bannerTime = new("TextLabel", { AnchorPoint = Vector2.new(1, .5), Position = UDim2.new(1, -16, .5, 0), Size = UDim2.fromOffset(70, 30), BackgroundTransparency = 1, Text = "",
+		TextColor3 = WHITE, TextSize = 22, Font = Enum.Font.BuilderSansBold, TextXAlignment = Enum.TextXAlignment.Right }, banner)
 	folder = new("Folder", { Name = tostring(math.random(1e6, 9e6)) }, workspace.Terrain)
+end
+
+local TI_IN = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local TI_OUT = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+local function showCard(on)
+	if not card then return end
+	if on then
+		card.Visible = true
+		card.Position = UDim2.new(1, 20, 0, 70)
+		TweenService:Create(card, TI_IN, { GroupTransparency = 0, Position = UDim2.new(1, -18, 0, 70) }):Play()
+	else
+		local tw = TweenService:Create(card, TI_OUT, { GroupTransparency = 1, Position = UDim2.new(1, 20, 0, 70) })
+		tw.Completed:Connect(function() if card and card.GroupTransparency >= 0.99 then card.Visible = false end end)
+		tw:Play()
+	end
+end
+
+-- the "wanted: waiting for it to clear" banner (top centre). level = the wanted level, clearAt = unix time the game clears it (or nil:
+-- then the time spent waiting is counted up instead). Slides in, the dot pulses, slides out when it is over.
+function O.Wanted(on, level, clearAt)
+	if on then
+		build()
+		if not bannerShown then
+			bannerShown = true
+			local since = os.clock()
+			banner.Visible = true
+			banner.Position = UDim2.new(.5, 0, 0, -40)
+			TweenService:Create(banner, TI_IN, { GroupTransparency = 0, Position = UDim2.new(.5, 0, 0, 26) }):Play()
+			if bannerConn then bannerConn:Disconnect() end
+			bannerConn = RunService.Heartbeat:Connect(function()
+				if not banner then return end
+				bannerDot.BackgroundTransparency = 0.5 - 0.5 * math.sin(os.clock() * 4)
+				local left = O.WantedClear and (O.WantedClear - os.time()) or nil
+				if left then
+					bannerTime.Text = ("%d:%02d"):format(math.max(left, 0) // 60, math.max(left, 0) % 60)
+					bannerSub.Text = "hiding, it clears by itself"
+				else
+					local e = math.floor(os.clock() - since)
+					bannerTime.Text = ("%d:%02d"):format(e // 60, e % 60)
+					bannerSub.Text = "hiding, waiting for it to clear"
+				end
+			end)
+		end
+		O.WantedClear = clearAt
+		if bannerHead then bannerHead.Text = level and ("WANTED  " .. ("%.1f"):format(level)) or "WANTED" end
+	elseif bannerShown then
+		bannerShown = false
+		if bannerConn then bannerConn:Disconnect(); bannerConn = nil end
+		if banner then
+			local tw = TweenService:Create(banner, TI_OUT, { GroupTransparency = 1, Position = UDim2.new(.5, 0, 0, -40) })
+			tw.Completed:Connect(function() if banner and not bannerShown then banner.Visible = false end end)
+			tw:Play()
+		end
+	end
 end
 
 local function paintRows()
@@ -94,7 +162,7 @@ end
 function O.Begin()
 	build()
 	t0 = os.clock()
-	card.Visible = O.Card
+	if O.Card then showCard(true) end
 	if timerConn then timerConn:Disconnect() end
 	local last = -1
 	timerConn = RunService.Heartbeat:Connect(function()
@@ -106,7 +174,7 @@ end
 function O.Step(i) cur = i; paintRows() end
 function O.Mark(i, state) if steps[i] then steps[i].state = state; paintRows() end end
 function O.Status(s) if statusL then statusL.Text = s or "" end end
-function O.SetVisible(v) O.Card = v; if card then card.Visible = v and t0 ~= nil end end
+function O.SetVisible(v) O.Card = v; if card then if v and t0 ~= nil then showCard(true) else showCard(false) end end end
 
 -- world drawing ----------------------------------------------------------------------------------------------------------------
 local function point(i, pos)
@@ -185,7 +253,8 @@ function O.End()
 	O.Clear()
 	t0 = nil
 	if timerConn then timerConn:Disconnect(); timerConn = nil end
-	if card then card.Visible = false end
+	O.Wanted(false)
+	showCard(false)
 end
 
 function O.Destroy()
@@ -194,6 +263,8 @@ function O.Destroy()
 	for _, a in ipairs({ tracerA, tracerB, pillarA, pillarB }) do pcall(function() a:Destroy() end) end
 	if folder then pcall(function() folder:Destroy() end) end
 	if gui then pcall(function() gui:Destroy() end) end
+	if bannerConn then bannerConn:Disconnect(); bannerConn = nil end
+	banner, bannerShown = nil, false
 	gui, card, folder, tracer, pillar, tracerA, tracerB, pillarA, pillarB = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	att, beams, rows = {}, {}, {}
 end

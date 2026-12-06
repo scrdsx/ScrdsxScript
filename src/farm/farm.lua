@@ -15,12 +15,15 @@ local lp = Players.LocalPlayer
 
 local Loot = __import("player/loot")
 local O = __import("farm/overlay")
+local Sahur = __import("farm/sahur")
 local Log = __import("core/log")
 local Util = __import("client/utility")
 
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
+	Tween = true, TweenSpeed = 190, -- travel as the body itself (no car): straight through the map at TweenSpeed studs/s
+	Sahur = true, -- a little wooden log character walks the route while the hidden body is tweened (client-side only)
 	Hide = true, HideWalk = 24, HideLoot = 6, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
@@ -457,9 +460,10 @@ local holdCar, pin -- CFrames, or nil
 -- HIDING: the body is only ever shown above ground for the break itself (bomb, punches, keypad). Walking runs `HideWalk` studs under
 -- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
 -- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
-local walking, lootHideOff = false, false
+local walking, lootHideOff, parkHold = false, false, false
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
 local function hideOffset()
+	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
 	if Loot.Busy and not lootHideOff then return Farm.HideLoot end
@@ -529,7 +533,7 @@ end
 local function stopLoops()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	conns = {}
-	holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
@@ -636,10 +640,26 @@ local function levelYaw(cf)
 	return CFrame.lookAt(Vector3.zero, flat.Unit)
 end
 -- fly the car (you in it) to `dest` (a point on the ground), the way the measured farm does it
-local function fly(dest, label)
+local fly, walk
+fly = function(dest, label)
 	check()
 	local m = car()
-	if not (m and seated()) then error("not in your car", 0) end
+	if Farm.Tween or not (m and seated()) then
+		-- on foot: the body itself is tweened to the spot (hidden under the map on the way), no car, no seat, nothing to be thrown out of
+		if seated() then
+			local h = hum()
+			if h then h.Sit = false; h.Jump = true end
+			task.wait(0.25)
+			local r = hrp()
+			pin = r and r.CFrame or nil
+		end
+		startLoops()
+		local from = (pin and pin.Position) or (hrp() and hrp().Position) or dest
+		say(("%s: tweening %d st"):format(label, math.floor((Vector3.new(dest.X, 0, dest.Z) - Vector3.new(from.X, 0, from.Z)).Magnitude)))
+		flog(("tween %s: (%.0f,%.0f,%.0f) -> (%.0f,%.0f,%.0f) at %d st/s"):format(label, from.X, from.Y, from.Z, dest.X, dest.Y, dest.Z, Farm.TweenSpeed))
+		walk(dest, nil, Farm.TweenSpeed)
+		return
+	end
 	if dest.Y < -3 then error(("target is under the map (y %.0f), not flying there"):format(dest.Y), 0) end
 	startLoops()
 	noclip = true
@@ -868,7 +888,7 @@ local function restoreCollide()
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
-local function walk(to, label, speed, solid)
+walk = function(to, label, speed, solid)
 	check()
 	startLoops()
 	if solid then restoreCollide() else noclip = true end
@@ -888,10 +908,12 @@ local function walk(to, label, speed, solid)
 		check()
 		local a = dur > 0 and math.min((os.clock() - t0) / dur, 1) or 1
 		pin = CFrame.new(from:Lerp(goal, a)) * rot
+		if Farm.Sahur then Sahur.Move(from:Lerp(goal, a) - Vector3.new(0, 3, 0), face) end
 		if a >= 1 then break end
 		task.wait()
 	end
 	walking = false
+	if Farm.Sahur then Sahur.Hide(0.8) end
 	O.Tracer(nil)
 end
 -- follow a recorded route (root-part positions). A step can carry an action done on arrival:
@@ -959,6 +981,7 @@ local function route(steps, label, speed, solid)
 end
 local function enterCar()
 	check()
+	if Farm.Tween then return end -- on foot: no car needed
 	local s = seat()
 	if not s and ensureCar(12) then s = seat() end
 	if not s then error("your car is gone", 0) end
@@ -2737,6 +2760,16 @@ end }
 -- again and the weld pulls you under the map with it; after that the car just stays there (zero velocity every frame).
 -- Doing it in this order is what puts YOU under the map instead of leaving you on the street over a car that is below.
 local function park()
+	if Farm.Tween then
+		-- no car: the body waits out the wanted level far under the map (pinned there until Stop)
+		local spot = ground(P.park, 20)
+		fly(spot, "Park")
+		parkHold = true
+		say("under the map: wait out the wanted level, press Stop when you want out")
+		flog("park: body tweened to the park spot and held 60 st under it")
+		O.Path({}, nil)
+		return
+	end
 	if not seated() then enterCar() end
 	local spot = ground(P.park, 20)
 	fly(spot, "Park")
@@ -2992,7 +3025,7 @@ function Farm.Start()
 	lastStart = os.clock()
 	local h = hum()
 	if not h then notify("no character", "warn"); return end
-	if not car() then
+	if not car() and not Farm.Tween then
 		if Farm.SpawnCall and not Farm.Spawning then
 			Farm.Spawning = true
 			notify("Autofarm: taking the car out first", "info")
@@ -3048,7 +3081,7 @@ function Farm.Start()
 				if wasPrison then deaths = deaths - 1 end
 				flog(wasPrison and "arrested: waiting in prison until you are out" or ("died during the run (%d)"):format(deaths))
 				notify("Autofarm: you died, waiting for the respawn", "warn")
-				holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
+				holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
 				runChar = nil
 				pcall(function() Loot.Busy = false end)
 				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
@@ -3089,6 +3122,7 @@ function Farm.Start()
 							say("no wanted level data yet: not hopping blind")
 						elseif known and w >= 0.5 then
 							say(("wanted %.1f: waiting somewhere safe, then the next robbery / server hop"):format(w))
+							pcall(O.Wanted, true, w, live.removeAt)
 						elseif passes < 3 and robbable() > 0 then -- a robbery that keeps failing (a code that never works) must not loop forever
 							flog(("%d robbery(ies) open again, wanted %.1f: going for it"):format(robbable(), w or 0))
 							retry = true
@@ -3099,6 +3133,7 @@ function Farm.Start()
 						end
 						task.wait(2)
 					end
+					pcall(O.Wanted, false)
 					if hopNow and alive() then
 						flog(("run done (%d robbery job(s)), wanted=%s removeAt=%s, nothing open: server hop"):format(Farm.LastRobJobs or 0, tostring(live.wanted), tostring(live.removeAt)))
 						hopServer()
@@ -3108,15 +3143,16 @@ function Farm.Start()
 				if Farm.Repeat and not retry then
 					say(("waiting %d min for the next run"):format(Farm.RepeatWait))
 					if not sleep(Farm.RepeatWait * 60) then break end
-					if not seated() then notify("not in the car any more, stopping", "warn"); break end
+					if not seated() and not Farm.Tween then notify("not in the car any more, stopping", "warn"); break end
 				end
 			end
 		until not ((Farm.Repeat or retry) and alive())
 		-- a parked car stays held under the map until Stop
-		while alive() and holdCar do task.wait(0.25) end
+		while alive() and (holdCar or parkHold) do task.wait(0.25) end
 		Farm.Running = false
 		pin, noclip = nil, false
 		if not stopFlag then holdCar = nil end
+		parkHold = false
 		runChar = nil
 		stopLoops()
 		O.End()
@@ -3144,7 +3180,7 @@ function Farm.Rescue()
 	local m = car()
 	if not m then notify("no car found", "warn"); return end
 	Farm.Running, stopFlag = false, true
-	holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
+	holdCar, pin, noclip, sinkCar, walking, parkHold = nil, nil, false, false, false, false
 	pcall(stopLoops)
 	local p = m:GetPivot().Position
 	local up = ground(Vector3.new(p.X, 150, p.Z), 0) + Vector3.new(0, 5, 0)
@@ -3206,6 +3242,7 @@ function Farm.Destroy()
 	grantConns = {}
 	if spawnConn then pcall(function() spawnConn:Disconnect() end); spawnConn = nil end
 	O.Destroy()
+	pcall(Sahur.Destroy)
 	Farm.Notify, Farm.Changed = nil, nil
 end
 
