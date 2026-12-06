@@ -16,6 +16,7 @@ local lp = Players.LocalPlayer
 local Loot = __import("player/loot")
 local O = __import("farm/overlay")
 local Log = __import("core/log")
+local Util = __import("client/utility")
 
 local Farm = {
 	Running = false, Info = "idle",
@@ -64,12 +65,20 @@ end
 
 local function changed() if Farm.Changed then task.defer(Farm.Changed) end end
 local function say(s)
+	if s ~= Farm.Info and Farm.Running then flog(s) end
 	Farm.Info = s
 	O.Status(s)
 	changed()
 end
 local function notify(m, kind) if Farm.Notify then Farm.Notify(m, kind) end end
-local function flog(m) Log.Add("info", "farm", m, true) end
+-- every farm line also goes to feyzi_farm_log.txt in the workspace folder, so a run can be read back after it went wrong
+local fileLines = {}
+local function flog(m)
+	Log.Add("info", "farm", m, true)
+	fileLines[#fileLines + 1] = os.date("%H:%M:%S") .. "  " .. tostring(m)
+	if #fileLines > 400 then table.remove(fileLines, 1) end
+	pcall(function() if writefile then writefile("feyzi_farm_log.txt", table.concat(fileLines, "\n")) end end)
+end
 
 -- remotes ----------------------------------------------------------------------------------------------------------------------
 local rcache = {}
@@ -299,6 +308,55 @@ local function ground(p, above)
 	local hit = workspace:Raycast(p + Vector3.new(0, above or 40, 0), Vector3.new(0, -((above or 40) + 200), 0), rayParams())
 	return hit and hit.Position or p
 end
+-- a free spot to stand next to `target` (a part): about `dist` studs out, on a floor near its height, with room for a body and a clear
+-- line to it. `inside` (the safe / room model) counts as solid for room but not for the line of sight. Returns a FEET position.
+local function standNear(target, dist, inside)
+	local tp = target.Position
+	local me = (pin and pin.Position) or (hrp() and hrp().Position) or tp
+	local ex = { target }
+	if char() then ex[#ex + 1] = char() end
+	if workspace:FindFirstChild("Vehicles") then ex[#ex + 1] = workspace.Vehicles end
+	local op = OverlapParams.new()
+	op.FilterType = Enum.RaycastFilterType.Exclude
+	op.FilterDescendantsInstances = ex
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = ex
+	-- spots inside the safe / room box count as a lot further away, so it stands in front of it, not in it
+	local boxCF, boxSize
+	if inside and inside:IsA("Model") then pcall(function() boxCF, boxSize = inside:GetBoundingBox() end) end
+	local function within(p)
+		if not boxCF then return false end
+		local l = boxCF:PointToObjectSpace(p)
+		return math.abs(l.X) < boxSize.X / 2 and math.abs(l.Z) < boxSize.Z / 2 and math.abs(l.Y) < boxSize.Y / 2 + 3
+	end
+	local best, bs
+	for ring = 0, 2 do
+		local r = dist + ring * 1.5
+		for i = 0, 15 do
+			local a = i / 16 * math.pi * 2
+			local flat = tp + Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+			local hit = workspace:Raycast(flat + Vector3.new(0, 2, 0), Vector3.new(0, -12, 0), rp)
+			if hit and math.abs(hit.Position.Y - tp.Y) < 7 then
+				local body = hit.Position + Vector3.new(0, 3, 0)
+				local free = true
+				for _, p in ipairs(workspace:GetPartBoundsInBox(CFrame.new(body), Vector3.new(1.8, 4.2, 1.8), op)) do
+					if p.CanCollide and p.Transparency < 1 then free = false; break end
+				end
+				if free then
+					local los = workspace:Raycast(body, tp - body, rp)
+					if not los or (inside and los.Instance:IsDescendantOf(inside)) then
+						local score = (body - me).Magnitude + ring * 4 + (within(body) and 30 or 0)
+						if not bs or score < bs then best, bs = hit.Position, score end
+					end
+				end
+			end
+		end
+		if best then break end
+	end
+	if not best then flog(("no free spot next to %s, standing at it"):format(target:GetFullName())) end
+	return best or (tp - Vector3.new(0, 3, 0))
+end
 local function path(...)
 	local cur = workspace
 	for _, n in ipairs({ ... }) do
@@ -461,7 +519,7 @@ local function lootAll(folder, label)
 		end
 		if not best then return true end
 		tries = tries + 1
-		if bd > 6 then walk(best.Position - Vector3.new(0, 2, 0), label .. ": to the loot") end
+		if bd > 6 then walk(standNear(best, 4, folder), label .. ": to the loot") end
 		say(label .. ": looting")
 		local ok = Loot.Run(true)
 		if ok then
@@ -485,14 +543,49 @@ local function bombTools()
 	end
 	return out
 end
--- bombs in the inventory: the game's own state store first, the backpack as a fallback
+-- bombs in the inventory. The game keeps its player data in one heap table (money / globalTransferCooldown, the same one the info bar
+-- reads); look in it for a "Bomb" key with a number, or an item entry named Bomb with a count. Each top-level branch is counted on its
+-- own and the biggest wins, so a hotbar that mirrors the inventory is not counted twice.
+local function bombsIn(t, depth, seen)
+	if depth > 5 or seen[t] then return 0 end
+	seen[t] = true
+	local n = 0
+	for k, v in pairs(t) do
+		if type(k) == "string" and k:lower() == "bomb" and type(v) == "number" then
+			n = n + v
+		elseif type(v) == "table" then
+			local nm = rawget(v, "name") or rawget(v, "id") or rawget(v, "item") or rawget(v, "itemName")
+			if type(nm) == "string" and nm:lower() == "bomb" then
+				n = n + (tonumber(rawget(v, "count") or rawget(v, "amount") or rawget(v, "quantity") or rawget(v, "stack")) or 1)
+			else
+				n = n + bombsIn(v, depth + 1, seen)
+			end
+		end
+	end
+	return n
+end
+local function playerData()
+	local d = Util.Money and Util.Money.data
+	if d and type(rawget(d, "money")) == "number" then return d end
+	return nil
+end
+local function money()
+	local d = playerData()
+	return d and rawget(d, "money") or nil
+end
 local function bombCount()
 	local n = 0
 	pcall(function()
-		local pd = require(lp.PlayerScripts.Code.producer).producer:getState().playerData
-		for _, it in pairs(pd.inventory or pd.items or {}) do
-			if type(it) == "table" and tostring(it.name):lower() == "bomb" then n = n + (tonumber(it.count) or tonumber(it.amount) or 1) end
+		local d = playerData()
+		if not d then return end
+		for k, v in pairs(d) do
+			if type(k) == "string" and k:lower() == "bomb" and type(v) == "number" then n = math.max(n, v)
+			elseif type(v) == "table" then n = math.max(n, bombsIn(v, 1, {})) end
 		end
+	end)
+	pcall(function()
+		local pd = require(lp.PlayerScripts.Code.producer).producer:getState().playerData
+		n = math.max(n, bombsIn(pd, 1, {}))
 	end)
 	local tools = 0
 	for _, t in ipairs(bombTools()) do
@@ -538,14 +631,26 @@ local function standOff(at, from, gap)
 	return at + d.Unit * gap
 end
 
-local function useKeypad(pad, label)
-	walk(pad.Position + pad.CFrame.LookVector * 3 - Vector3.new(0, 2, 0), label .. ": to the keypad")
+-- the game itself never sends a keypad "start": its keypad screen is client-side, then it sends the code call and a "cancel".
+-- Do exactly that first; only if the safe stays shut, try once more with the hold in front of it.
+local function useKeypad(pad, safe, label)
+	walk(standNear(pad, 3, safe), label .. ": to the keypad")
 	say(label .. ": entering the code")
-	interact(pad, "keypad", "start")
-	task.wait(0.4)
 	fire("submit")
-	task.wait(0.3)
+	task.wait(0.1)
 	interact(pad, "keypad", "cancel")
+	local t = os.clock()
+	while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
+	if isOpen(safe) then flog(label .. ": opened (code call)"); return end
+	flog(label .. ": still shut after the code call, trying with the keypad hold")
+	interact(pad, "keypad", "start")
+	task.wait(0.6)
+	fire("submit")
+	task.wait(0.2)
+	interact(pad, "keypad", "cancel")
+	t = os.clock()
+	while not isOpen(safe) and os.clock() - t < 5 do check(); task.wait(0.1) end
+	flog(label .. (isOpen(safe) and ": opened (with hold)" or ": did not open"))
 end
 
 local JOBS = {}
@@ -561,9 +666,7 @@ JOBS.storage = { name = "Jeweler · storage safe", run = function()
 		if box then fire("box", box) end
 		local pad = safe:FindFirstChild("Interact", true)
 		if not pad then error("storage keypad not found", 0) end
-		useKeypad(pad, "Storage safe")
-		local t = os.clock()
-		while not isOpen(safe) and os.clock() - t < 8 do check(); task.wait(0.2) end
+		useKeypad(pad, safe, "Storage safe")
 	end
 	if not waitLoot(safe, 9) then error("the storage safe did not open (cooldown?)", 0) end
 	lootAll(safe, "Storage safe")
@@ -579,7 +682,7 @@ JOBS.office = { name = "Jeweler · office safe", run = function()
 	if not isOpen(safe) then
 		local chair = path("Buildings", "Jeweler", "Office", "Chair", "Seat")
 		if chair then
-			walk(chair.Position + chair.CFrame.LookVector * 2 - Vector3.new(0, 1, 0), "Office: to the computer")
+			walk(standNear(chair, 2.5, chair.Parent), "Office: to the computer")
 			say("Office: reading the code")
 			interact(chair, "chair", "start")
 			task.wait(0.25)
@@ -590,9 +693,7 @@ JOBS.office = { name = "Jeweler · office safe", run = function()
 		end
 		local pad = safe:FindFirstChild("Interact", true)
 		if not pad then error("office keypad not found", 0) end
-		useKeypad(pad, "Office safe")
-		local t = os.clock()
-		while not isOpen(safe) and os.clock() - t < 8 do check(); task.wait(0.2) end
+		useKeypad(pad, safe, "Office safe")
 	end
 	if not waitLoot(safe, 9) then error("the office safe did not open (cooldown?)", 0) end
 	lootAll(safe, "Office safe")
@@ -621,7 +722,7 @@ JOBS.club = { name = "Club · safe", run = function()
 	if not anyEnabled(club) then
 		local chair = path("Buildings", "ErwinsClub", "Parts", "Office", "Chair", "Chair", "Seat")
 		if chair then
-			walk(chair.Position + chair.CFrame.LookVector * 2 - Vector3.new(0, 1, 0), "Club: to the office")
+			walk(standNear(chair, 2.5, chair.Parent), "Club: to the office")
 			say("Club: alarm off")
 			interact(chair, "chair", "start")
 			task.wait(0.25)
@@ -761,10 +862,13 @@ local function shopCandidates()
 	end)
 	return out
 end
-local function waitBombs(before, secs)
+-- a buy worked when a bomb shows up or the money goes down
+local function waitBought(bombs0, cash0, secs)
 	local t = os.clock()
 	while os.clock() - t < secs do
-		if bombCount() > before then return true end
+		if bombCount() > bombs0 then return true end
+		local m = money()
+		if cash0 and m and m < cash0 then return true end
 		task.wait(0.1)
 	end
 	return false
@@ -788,26 +892,38 @@ local function discoverBuy(d)
 	end)
 	Farm.Shopping = false
 	if ok and remote("buy") then flog("shop call learned from the game's own button: " .. R.buy); return true end
-	-- fallback: try what the code suggests, keep what really adds a bomb
+	-- fallback: try what the code suggests, keep what really buys. Only remotes in the same folder as the interact remote: the game
+	-- keeps a second folder of look-alike remotes, and firing those is pointless at best.
+	local home = remote("interact") and remote("interact").Parent
 	local cands = shopCandidates()
-	flog(("shop ui gave nothing; %d candidate remote(s) from the game code"):format(#cands))
+	local list = {}
 	for _, g in ipairs(cands) do
+		local r = home and home:FindFirstChild(g)
+		if r and r:IsA("RemoteEvent") then list[#list + 1] = r end
+	end
+	flog(("shop ui gave nothing; %d candidate(s) from the code, %d in %s"):format(#cands, #list, home and home.Name or "?"))
+	flog(("before: bombs %d, money %s"):format(bombCount(), tostring(money())))
+	for _, r in ipairs(list) do
 		check()
-		local r
-		for _, x in ipairs(RS:GetDescendants()) do if x.Name == g and x:IsA("RemoteEvent") then r = x; break end end
-		if r then
-			before = bombCount()
-			selfFire = true
-			pcall(r.FireServer, r, "Bomb", "Dealer")
-			selfFire = false
-			if waitBombs(before, 1.2) then
-				BUY_ARGS = { "Bomb", "Dealer" }
-				learn("buy", g)
-				return true
-			end
+		local b0, c0 = bombCount(), money()
+		selfFire = true
+		pcall(r.FireServer, r, "Bomb", "Dealer")
+		selfFire = false
+		if waitBought(b0, c0, 1.5) then
+			flog(("bought with %s (bombs %d, money %s)"):format(r.Name, bombCount(), tostring(money())))
+			BUY_ARGS = { "Bomb", "Dealer" }
+			learn("buy", r.Name)
+			return true
 		end
 	end
-	return waitBombs(before, 0.1) and remote("buy") ~= nil
+	-- nothing measurable (no money / inventory data): a single candidate is the shop call
+	if #list == 1 and money() == nil then
+		flog("cannot measure the buy, taking the only candidate " .. list[1].Name)
+		BUY_ARGS = { "Bomb", "Dealer" }
+		learn("buy", list[1].Name)
+		return true
+	end
+	return false
 end
 
 JOBS.buy = { name = "Dealer · bombs", run = function(need)
