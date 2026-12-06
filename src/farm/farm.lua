@@ -625,6 +625,18 @@ local function fly(dest, label)
 	O.Tracer(nil)
 	say(("%s: flying %d st"):format(label, math.floor(flat.Magnitude)))
 	flog(("fly %s: (%.0f,%.0f,%.0f) -> (%.0f,%.0f,%.0f), climb to %.0f"):format(label, from.X, from.Y, from.Z, dest.X, dest.Y, dest.Z, top))
+	-- THE LEASH: every step waits until the character is really beside the seat again before the car moves on. Flights over ~1500 st
+	-- (1855, 1926 and 2200 st in the last logs, all thrown out) left the character far behind: seated=true is only the local
+	-- state, the body arrives later (up to 3 s) or never, and it then fell from the climb height (65 hp, then the void).
+	local function leash(maxwait)
+		local t0 = os.clock()
+		while os.clock() - t0 < maxwait do
+			local r, st = hrp(), seat()
+			if r and st and seated() and (r.Position - st.Position).Magnitude < 25 then return true end
+			task.wait(0.05)
+		end
+		return false
+	end
 	-- straight up in steps
 	local y = from.Y
 	while y < top do
@@ -649,6 +661,7 @@ local function fly(dest, label)
 		y = math.min(top, y + math.max(Farm.Step, 50))
 		holdCar = CFrame.new(Vector3.new(from.X, y, from.Z)) * rot
 		task.wait(0.1)
+		if not leash(1.5) and seated() then leash(3) end
 	end
 	-- sideways at the top, then DOWN IN STEPS: the single diagonal jump from hundreds of studs up to 30 over the spot is what shook the
 	-- character out of the seat on the park flights (log 14:16: seated right after the jump, 4 s later 98 st away, 67 hp of fall damage and
@@ -657,7 +670,7 @@ local function fly(dest, label)
 	do
 		local cx, cz = from.X, from.Z
 		local dx, dz = over.X - cx, over.Z - cz
-		local n = math.max(1, math.ceil(math.sqrt(dx * dx + dz * dz) / 350))
+		local n = math.max(1, math.ceil(math.sqrt(dx * dx + dz * dz) / 300))
 		for i = 1, n do
 			check()
 			if not seated() then
@@ -677,6 +690,10 @@ local function fly(dest, label)
 			end
 			holdCar = CFrame.new(Vector3.new(cx + dx * i / n, top, cz + dz * i / n)) * rot
 			task.wait(0.12)
+			if not leash(1.5) and seated() then
+				local okL = leash(3)
+				if not okL then flog(("hop %d/%d: the character is not following (%.0f st behind)"):format(i, n, (function() local r, st = hrp(), seat(); return (r and st) and (r.Position - st.Position).Magnitude or -1 end)())) end
+			end
 		end
 	end
 	do
@@ -701,6 +718,7 @@ local function fly(dest, label)
 			yy = math.max(over.Y, yy - math.max(Farm.Step, 50))
 			holdCar = CFrame.new(Vector3.new(over.X, yy, over.Z)) * rot
 			task.wait(0.1)
+			if not leash(1.5) and seated() then leash(3) end
 		end
 	end
 	holdCar = CFrame.new(over) * rot
