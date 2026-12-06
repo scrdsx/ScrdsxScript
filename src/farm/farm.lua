@@ -564,10 +564,24 @@ local function bombsIn(t, depth, seen)
 	end
 	return n
 end
+local ownData
 local function playerData()
 	local d = Util.Money and Util.Money.data
 	if d and type(rawget(d, "money")) == "number" then return d end
+	if ownData and type(rawget(ownData, "money")) == "number" then return ownData end
 	return nil
+end
+-- the info bar finds the data table only while it runs; the farm looks once itself at start
+local function findData()
+	if playerData() or type(getgc) ~= "function" then return end
+	pcall(function()
+		local heap = getgc(true)
+		for i, t in ipairs(heap) do
+			if type(t) == "table" and type(rawget(t, "money")) == "number" and rawget(t, "globalTransferCooldown") ~= nil then ownData = t; break end
+			if i % 5000 == 0 then task.wait() end
+		end
+	end)
+	flog("player data " .. (playerData() and "found" or "NOT found"))
 end
 local function money()
 	local d = playerData()
@@ -1033,6 +1047,8 @@ function Farm.Start()
 	Farm.Running, stopFlag = true, false
 	changed()
 	task.spawn(function()
+		findData()
+		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
 		repeat
 			local ok, err = pcall(runOnce)
 			if not ok and err ~= Stop then
