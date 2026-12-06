@@ -572,6 +572,11 @@ local function fly(dest, label)
 	task.wait(0.2)
 	O.Clear()
 	do
+		-- the car jumps hundreds of studs in one frame and the character follows over the network: on a slow second it is still on its way
+		-- (243 st behind in the last park flight). Give it up to 3 s to arrive and sit before anything is "rescued"
+		local waited = 0
+		while not seated() and waited < 3 do task.wait(0.1); waited = waited + 0.1 end
+		if waited > 0 then flog(("character caught up after %.1f s: seated=%s"):format(waited, tostring(seated()))) end
 		local r = hrp()
 		local sp = seat()
 		local gap = (r and sp) and (r.Position - sp.Position).Magnitude or -1
@@ -2446,6 +2451,13 @@ function Farm.Start()
 						-- the game does not repeat a wanted level that has not changed (the per-player table only comes now and then), so the last reading
 						-- STANDS until a newer one says otherwise or the clear-at time of our own wanted push has passed. 25 s of silence used to count as
 						-- "not wanted": it hopped at wanted 3.0 and the next server arrested us. Silence only counts when no reading ever came.
+						do -- a death while parked used to leave no trace at all
+							local hh = hum()
+							if hh then
+								traceHp(hh)
+								if hh.Health <= 0 then flog(("died while waiting: hp 0, state %s"):format(tostring(hh:GetState()))) end
+							end
+						end
 						local w = live.wanted
 						local known = w ~= nil
 						if known and w >= 0.5 and live.removeAt and os.time() > live.removeAt + 8 then w = 0 end -- the game's own clear time is over
