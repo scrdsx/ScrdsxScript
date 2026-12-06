@@ -32,6 +32,7 @@ local R = {
 	bomb = "e35f3474-9e22-4fe4-9f0a-48a303241bf1",     -- (bombTool, Vector3 target)
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
+	hit = "8ac30d9c-afab-4c0d-8dd5-418e827190ed",      -- (): one punch; 5-7 of them ~0.5 s apart break a bank "Destroyable Door"
 	buy = nil,                                         -- ("Bomb", "Dealer"): learned from one buy by hand
 	equip = nil,                                       -- ("Bomb"): learned from one equip by hand
 }
@@ -39,7 +40,6 @@ local ID = { money = "Ljv", item = "OZp", keypad = "aeR", chair = "K7W", seat = 
 
 -- where things are (world positions from the recordings); the live parts are used whenever they are loaded
 local P = {
-	bankCar = Vector3.new(-1206, 76, 3122), bankBomb = Vector3.new(-1242, 3, 3143),
 	clubCar = Vector3.new(-1786, 68, 3055), clubBomb = Vector3.new(-1743, 2, 3012),
 	jewelCar = Vector3.new(-396, 28, 3672), officeStand = Vector3.new(-438, 21, 3554),
 	park = Vector3.new(-1211, 52, 3553), parkDepth = -24,
@@ -726,13 +726,6 @@ local function throwBomb(at, label)
 	pcall(function() hum():UnequipTools() end)
 end
 
--- the stand-off spot for a bomb: `gap` studs from the target, toward where we came from
-local function standOff(at, from, gap)
-	local d = Vector3.new(from.X - at.X, 0, from.Z - at.Z)
-	if d.Magnitude < 1 then d = Vector3.new(1, 0, 0) end
-	return at + d.Unit * gap
-end
-
 -- KEYPAD: hold the keypad ("start"), the server answers with (keypad model, you, true) = "type the code"; then the code call, then
 -- "cancel". Measured: answer ~1.1 s after arriving, code ~1.5 s later, safe open 0.5 s after the code, loot enabled ~5.7 s after that.
 local grants, grantConns = {}, {}
@@ -805,6 +798,25 @@ local ROUTE = {
 		{ V(-1744.0, 11.0, 3015.1) }, { V(-1765.6, 11.1, 3013.4), sit = CLUB_CHAIR }, { V(-1787.0, 11.1, 3011.8) }, { V(-1844.3, 5.4, 3012.2) },
 		{ V(-1840.5, 21.6, 3018.8) }, { V(-1839.4, 45.0, 3018.9) }, { V(-1782.4, 45.2, 3035.5) }, { V(-1781.2, 45.2, 3053.4) },
 	},
+	-- bank: the car lands on the roof, you walk down the side and in through the back corridor (recorded 2026-12-06, big run)
+	bankCar = V(-1206.2, 57.3, 3122.2),
+	bankIn = {
+		{ V(-1210.5, 60.5, 3122.2) }, { V(-1198.3, 60.6, 3177.1) }, { V(-1196.0, 53.6, 3179.1) }, { V(-1186.3, 26.4, 3187.6) }, { V(-1181.2, 20.4, 3188.5) },
+		{ V(-1169.5, 5.5, 3190.5) }, { V(-1168.7, 7.7, 3176.9) }, { V(-1170.0, 7.8, 3116.6) }, { V(-1198.3, 7.7, 3115.6) }, { V(-1199.8, 7.6, 3117.3) },
+		{ V(-1199.0, 7.8, 3161.7) }, { V(-1200.8, 7.8, 3163.0) }, { V(-1243.0, 7.7, 3165.4) }, { V(-1243.1, 7.7, 3143.3) },
+	},
+	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3165.4),
+	-- loot stops (each picks up everything within 10 st), the two punch spots, and what is looted after each door
+	bankVaultLoot = { V(-1243.6, 7.8, 3136.8), V(-1244.0, 7.7, 3130.4), V(-1247.3, 7.7, 3125.0), V(-1250.0, 7.7, 3120.7) },
+	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
+	bankDoor1Back = V(-1241.3, 7.7, 3123.5),
+	bankDoor2 = V(-1246.9, 7.6, 3114.2), bankDoor2Loot = { V(-1246.4, 9.0, 3111.2), V(-1246.5, 7.7, 3102.9), V(-1245.9, 7.7, 3099.4), V(-1235.0, 7.6, 3100.6) },
+	bankOut = {
+		{ V(-1246.9, 7.6, 3099.8) }, { V(-1247.6, 7.7, 3120.4) }, { V(-1252.6, 7.7, 3128.1) }, { V(-1250.5, 7.7, 3129.9) }, { V(-1244.3, 7.7, 3134.1) },
+		{ V(-1241.9, 7.7, 3135.8) }, { V(-1243.3, 7.8, 3164.7) }, { V(-1199.1, 7.8, 3162.9) }, { V(-1199.8, 7.7, 3116.0) }, { V(-1170.4, 7.8, 3115.6) },
+		{ V(-1168.7, 7.7, 3176.8) }, { V(-1169.3, 5.3, 3190.5) }, { V(-1174.4, 11.8, 3189.7) }, { V(-1187.7, 30.8, 3186.4) }, { V(-1198.1, 60.0, 3177.3) },
+		{ V(-1210.6, 59.7, 3122.5) },
+	},
 }
 
 local function robSafe(name, label)
@@ -846,20 +858,91 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 	enterCar()
 	if #errs > 0 then error(table.concat(errs, "; "), 0) end
 end }
+-- quick-loot everything within reach of a recorded loot stop (root position)
+local function lootAt(points, folder, label)
+	for i, p in ipairs(points) do
+		check()
+		walk(p - Vector3.new(0, 3, 0), ("%s: loot stop %d/%d"):format(label, i, #points))
+		for _ = 1, 3 do
+			local near = false
+			for _, pile in ipairs(piles(folder)) do
+				if pile:GetAttribute("Enabled") == true and (pile.Position - p).Magnitude < 10 then near = true; break end
+			end
+			if not near then break end
+			if Loot.Run(true) then
+				task.wait(0.1)
+				while Loot.Busy do check(); task.wait(0.1) end
+			else
+				task.wait(0.3)
+			end
+		end
+	end
+end
+-- punch the bank's "Destroyable Door" nearest to `spot` until it reports Opened (measured: 5-7 punches ~0.5 s apart)
+local function punchDoor(bank, spot, label)
+	local door, dd
+	for _, d in ipairs(bank:GetDescendants()) do
+		if d.Name == "Destroyable Door" then
+			local ok, cf = pcall(function() return d:IsA("Model") and d:GetPivot() or (d:IsA("BasePart") and d.CFrame) end)
+			if ok and cf then
+				local dist = (cf.Position - spot).Magnitude
+				if not dd or dist < dd then door, dd = d, dist end
+			end
+		end
+	end
+	walk(spot - Vector3.new(0, 3, 0), label .. ": to the door")
+	if not door then flog(label .. ": door not found, punching anyway"); end
+	if door and door:GetAttribute("Opened") == true then return true end
+	if door then
+		local at = (door:IsA("Model") and door:GetPivot() or door.CFrame).Position
+		local face = Vector3.new(at.X - spot.X, 0, at.Z - spot.Z)
+		if face.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + face.Unit) end
+	end
+	say(label .. ": breaking the door")
+	for n = 1, 16 do
+		check()
+		fire("hit")
+		task.wait(0.5)
+		if door and door:GetAttribute("Opened") == true then flog(("%s: door open after %d punches"):format(label, n)); return true end
+	end
+	flog(label .. ": door still shut after 16 punches")
+	return door == nil
+end
+
 JOBS.bank = { name = "Bank · vault", run = function()
 	if not seated() then enterCar() end
-	fly(ground(P.bankCar), "Bank")
+	fly(ground(ROUTE.bankCar, 6), "Bank")
 	leaveCar()
-	local vault = waitPath(6, "Robberies", "BankRobbery")
-	if not vault then error("bank not loaded", 0) end
-	if not anyEnabled(vault) then
-		local spot = standOff(P.bankBomb, P.bankCar, 22)
-		walk(ground(spot, 6), "Bank: to the vault door")
-		throwBomb(P.bankBomb, "Bank")
-		walk(ground(standOff(P.bankBomb, P.bankCar, 34), 6), "Bank: out of the blast")
+	local bank = waitPath(6, "Robberies", "BankRobbery")
+	if not bank then error("bank not loaded", 0) end
+	route(ROUTE.bankIn, "Bank: to the vault")
+	local vaultDoor = bank:FindFirstChild("VaultDoor")
+	local errMsg
+	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
+		throwBomb(ROUTE.bankBomb, "Bank")
+		walk(ROUTE.bankCover - Vector3.new(0, 3, 0), "Bank: out of the blast")
+		local t = os.clock()
+		while not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and os.clock() - t < 8 do
+			check(); task.wait(0.1)
+			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
+		end
+		if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and not waitLoot(bank, 6) then errMsg = "the vault did not open (cooldown?)" end
 	end
-	if not waitLoot(vault, 14) then error("the vault did not open (cooldown?)", 0) end
-	lootAll(vault, "Bank")
+	if not errMsg then
+		waitLoot(bank, 6)
+		lootAt(ROUTE.bankVaultLoot, bank, "Bank vault")
+		local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
+		if open1 then lootAt(ROUTE.bankDoor1Loot, bank, "Bank door 1") end
+		walk(ROUTE.bankDoor1Back - Vector3.new(0, 3, 0))
+		local open2 = punchDoor(bank, ROUTE.bankDoor2, "Bank door 2")
+		if open2 then lootAt(ROUTE.bankDoor2Loot, bank, "Bank door 2") end
+		-- anything a stop missed; only when both doors are open, or it would keep trying piles behind a shut door
+		if open1 and open2 and anyEnabled(bank) then lootAll(bank, "Bank") end
+		if not (open1 and open2) then notify("Bank: a door would not break, its room was skipped", "warn") end
+	end
+	route(ROUTE.bankOut, "Bank: back to the car")
+	enterCar()
+	if errMsg then error(errMsg, 0) end
 end }
 JOBS.club = { name = "Club · safe", run = function()
 	if not seated() then enterCar() end
