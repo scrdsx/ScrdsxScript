@@ -1,0 +1,496 @@
+-- script_spy.lua : records EVERYTHING another script does while it runs, so its farm can be rebuilt properly.
+-- Run THIS first, then run the other script and let it do a full loop (dealer, bank, club, jeweler, park). Do not run Feyzi with it.
+-- Stops by itself 45 s after bank + jeweler + club are all opened, or press End (or ; when not typing). 20 minute limit.
+--
+-- What it records (EXEC = done by an executor script, i.e. the other script; game = done by the game's own code):
+--   SOURCE    every chunk the other script loadstrings is SAVED to workspace/script_spy/src_N.lua, every HttpGet URL is logged
+--   REMOTE    every FireServer / InvokeServer (EXEC and game) with full arguments (tables 4 deep) and InvokeServer return values
+--   INCOMING  every OnClientEvent the server sends back (throttled per remote)
+--   CALL      every method the other script calls on game objects (PivotTo, EquipTool, Activate, Sit, SendKeyEvent, ...) per second
+--   SET       every property the other script writes (any property), per second, with the last value
+--   FN        executor functions it uses: fireproximityprompt, firetouchinterest, fireclickdetector, firesignal, getconnections,
+--             hookfunction, hookmetamethod, require (which game modules!), getgc, mouse/keyboard helpers, request, writefile...
+--   TRACK     you and your car 10x a second (a line when you moved > 1.5 studs, a JUMP line for > 30 studs), seat in / out, states
+--   DATA      changes in the game's player data (money, inventory, bombs, wanted, cooldowns ...) every half second
+--   ROBBERY   every attribute / value change under workspace.Robberies, auto marks when a robbery opens
+--   TOOLS     backpack / hand changes, GUI    which game screens open / close (shop, keypad ...)
+-- Output: workspace/script_spy/log.txt (timeline) + summary.txt; the summary is also copied to the clipboard.
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+if env.ScriptSpy then pcall(env.ScriptSpy.Finish, "restarted") end
+
+-- our own copies of everything we hook, taken before anything is replaced
+local _writefile, _makefolder, _isfolder, _setclipboard = writefile, makefolder, isfolder, setclipboard
+local _hookmetamethod, _newcclosure, _checkcaller, _getnamecallmethod = hookmetamethod, newcclosure or function(f) return f end, checkcaller, getnamecallmethod
+local _getgc = getgc
+
+local DIR = "script_spy"
+pcall(function() if _makefolder and not (_isfolder and _isfolder(DIR)) then _makefolder(DIR) end end)
+
+local T0 = os.clock()
+local out, conns, active, finished = {}, {}, true, false
+local MAX_LINES = 60000
+local function log(s)
+	if #out >= MAX_LINES then return end
+	out[#out + 1] = ("[+%8.2f] %s"):format(os.clock() - T0, s)
+end
+local function conn(c) conns[#conns + 1] = c end
+local function exec() return _checkcaller and _checkcaller() end
+
+-- formatting --------------------------------------------------------------------------------------------------------------------
+local function full(i) local ok, r = pcall(game.GetFullName, i); return ok and r or tostring(i) end
+local function v3(v) return ("(%.1f,%.1f,%.1f)"):format(v.X, v.Y, v.Z) end
+local function fmt(v, d)
+	d = d or 0
+	local t = typeof(v)
+	if t == "Instance" then
+		local ok, cn = pcall(function() return v.ClassName end)
+		return "<" .. (ok and cn or "?") .. " " .. full(v) .. ">"
+	elseif t == "string" then return ("%q"):format(#v > 200 and (v:sub(1, 200) .. "...(" .. #v .. ")") or v)
+	elseif t == "Vector3" then return v3(v)
+	elseif t == "Vector2" then return ("V2(%.1f,%.1f)"):format(v.X, v.Y)
+	elseif t == "CFrame" then
+		local rx, ry, rz = v:ToEulerAnglesYXZ()
+		return ("CF%s rot(%.0f,%.0f,%.0f)"):format(v3(v.Position), math.deg(rx), math.deg(ry), math.deg(rz))
+	elseif t == "number" then return (v == math.floor(v)) and tostring(v) or ("%.3f"):format(v)
+	elseif t == "EnumItem" then return tostring(v)
+	elseif t == "table" then
+		if d > 3 then return "{...}" end
+		local p, n = {}, 0
+		for k, x in pairs(v) do
+			n = n + 1
+			if n > 16 then p[#p + 1] = "..."; break end
+			p[#p + 1] = "[" .. fmt(k, d + 1) .. "]=" .. fmt(x, d + 1)
+		end
+		return "{" .. table.concat(p, ", ") .. "}"
+	elseif t == "function" then return "fn"
+	end
+	return t .. ":" .. tostring(v)
+end
+local function fmtArgs(pk, from)
+	local p = {}
+	for i = from or 1, math.min(pk.n, 12) do p[#p + 1] = fmt(pk[i]) end
+	return table.concat(p, ", ")
+end
+local function hrp() local c = lp.Character; return c and c:FindFirstChild("HumanoidRootPart") end
+
+-- summary counters
+local S = { remotes = {}, calls = {}, sets = {}, fns = {}, urls = {}, requires = {}, sources = 0, incoming = {} }
+local function count(tbl, key, example)
+	local e = tbl[key]
+	if not e then e = { n = 0, ex = example }; tbl[key] = e end
+	e.n = e.n + 1
+	if example and not e.ex then e.ex = example end
+end
+
+-- per-second aggregation for spammy things (property writes, method calls)
+local agg = {}
+local function aggregate(key, last)
+	local a = agg[key]
+	if not a then a = { n = 0 }; agg[key] = a end
+	a.n = a.n + 1
+	a.last = last
+end
+task.spawn(function()
+	while active do
+		task.wait(1)
+		local keys = {}
+		for k in pairs(agg) do keys[#keys + 1] = k end
+		table.sort(keys)
+		for _, k in ipairs(keys) do log(("%s  x%d  last=%s"):format(k, agg[k].n, agg[k].last)) end
+		agg = {}
+	end
+end)
+
+local function ownGui(i)
+	local ok, r = pcall(function()
+		local cg = game:GetService("CoreGui")
+		if i:IsDescendantOf(cg) then return true end
+		if gethui then local h = gethui(); if h and i:IsDescendantOf(h) then return true end end
+		return false
+	end)
+	return ok and r
+end
+local function short(i)
+	local ok, r = pcall(function()
+		local p = i.Parent
+		return (p and p.Parent and (p.Parent.Name .. ".") or "") .. (p and (p.Name .. ".") or "") .. i.Name
+	end)
+	return ok and r or "?"
+end
+
+-- REMOTES + EXEC METHOD CALLS (__namecall) ---------------------------------------------------------------------------------------
+-- read-only / harmless methods the other script calls all the time: not interesting
+local QUIET = {}
+for m in ([[FindFirstChild FindFirstChildOfClass FindFirstChildWhichIsA FindFirstAncestor FindFirstAncestorOfClass FindFirstAncestorWhichIsA
+WaitForChild GetChildren GetDescendants IsA IsDescendantOf IsAncestorOf GetAttribute GetAttributes GetPropertyChangedSignal
+GetAttributeChangedSignal Connect Disconnect Once Wait GetService GetPivot GetBoundingBox GetExtentsSize GetPlayers GetMouse
+GetFullName GetTags HasTag GetTagged IsKeyDown GetFocusedTextBox Raycast Blockcast Spherecast GetPartBoundsInBox GetPartBoundsInRadius
+GetPartsInPart WorldToViewportPoint WorldToScreenPoint ViewportPointToRay ScreenPointToRay GetGuiInset ToObjectSpace ToWorldSpace
+PointToObjectSpace PointToWorldSpace GetState GetPlayingAnimationTracks GetMass GetRootPart GetConnectedParts GetJoints
+JSONEncode JSONDecode GetMouseLocation IsMouseButtonPressed FindPartOnRay FindPartOnRayWithIgnoreList GetPlayerFromCharacter
+GetNetworkPing GetValue GetRealPhysicsFPS Clone]]):gmatch("%S+") do QUIET[m] = true end
+
+local pending = {}
+pcall(function()
+	local oldNC
+	oldNC = _hookmetamethod(game, "__namecall", _newcclosure(function(self, ...)
+		local m = _getnamecallmethod()
+		if active then
+			if m == "FireServer" or m == "InvokeServer" or m == "Fire" or m == "Invoke" then
+				if typeof(self) == "Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction") or self:IsA("UnreliableRemoteEvent") or self:IsA("BindableEvent") or self:IsA("BindableFunction")) then
+					local who = exec() and "EXEC" or "game"
+					local pk = table.pack(...)
+					if m == "InvokeServer" and who == "EXEC" then
+						local res = table.pack(oldNC(self, ...))
+						pending[#pending + 1] = { self, m, pk, who, res }
+						return table.unpack(res, 1, res.n)
+					end
+					pending[#pending + 1] = { self, m, pk, who }
+				end
+			elseif (m == "HttpGet" or m == "HttpGetAsync" or m == "HttpPost" or m == "HttpPostAsync") and exec() then
+				local url = tostring((...))
+				S.urls[#S.urls + 1] = url
+				pending[#pending + 1] = { "HTTP", m, table.pack(url), "EXEC" }
+			elseif not QUIET[m] and exec() and typeof(self) == "Instance" and not ownGui(self) then
+				local pk = table.pack(...)
+				local key = ("CALL %s on %s %s"):format(m, self.ClassName, short(self))
+				aggregate(key, fmtArgs(pk))
+				count(S.calls, m .. " on " .. self.ClassName, fmtArgs(pk))
+			end
+		end
+		return oldNC(self, ...)
+	end))
+	log("hooked __namecall")
+end)
+
+-- PROPERTY WRITES (__newindex, executor only, any property, not on its own GUI) ---------------------------------------------------
+pcall(function()
+	local oldNI
+	oldNI = _hookmetamethod(game, "__newindex", _newcclosure(function(self, k, v)
+		if active and exec() and typeof(self) == "Instance" and not ownGui(self) then
+			local key = ("SET %s.%s (%s)"):format(short(self), tostring(k), self.ClassName)
+			aggregate(key, fmt(v))
+			count(S.sets, tostring(k) .. " on " .. self.ClassName, fmt(v))
+		end
+		return oldNI(self, k, v)
+	end))
+	log("hooked __newindex")
+end)
+
+-- EXECUTOR FUNCTIONS: replaced in the shared env, so the other script gets our wrapper (we keep the originals above) ----------------
+local function wrap(name, describe)
+	local orig = env[name]
+	if type(orig) ~= "function" then return end
+	env[name] = function(...)
+		if active then
+			local pk = table.pack(...)
+			local ok, d = pcall(describe or fmtArgs, pk)
+			pending[#pending + 1] = { name, "fn", pk, "EXEC", nil, ok and d or "?" }
+			count(S.fns, name, ok and d or "?")
+		end
+		return orig(...)
+	end
+	log("wrapped " .. name)
+end
+for _, n in ipairs({ "fireproximityprompt", "firetouchinterest", "fireclickdetector", "firesignal", "mousemoverel", "mousemoveabs",
+	"mouse1click", "mouse1press", "mouse1release", "mouse2click", "keypress", "keyrelease", "keyclick", "setfpscap", "queue_on_teleport",
+	"setsimulationradius", "sethiddenproperty", "setscriptable", "fireserver" }) do wrap(n) end
+wrap("getconnections", function(pk) return fmt(pk[1]) end)
+wrap("hookfunction", function(pk) return "hooks " .. tostring(pk[1]) end)
+wrap("hookmetamethod", function(pk) return "hooks " .. fmt(pk[1]) .. " " .. tostring(pk[2]) end)
+wrap("getgc", function(pk) return "getgc(" .. tostring(pk[1]) .. ")" end)
+wrap("request", function(pk) return type(pk[1]) == "table" and (tostring(pk[1].Method) .. " " .. tostring(pk[1].Url)) or "?" end)
+wrap("http_request", function(pk) return type(pk[1]) == "table" and (tostring(pk[1].Method) .. " " .. tostring(pk[1].Url)) or "?" end)
+wrap("writefile", function(pk) return tostring(pk[1]) .. " (" .. #tostring(pk[2] or "") .. " bytes): " .. tostring(pk[2] or ""):sub(1, 300) end)
+wrap("readfile", function(pk) return tostring(pk[1]) end)
+wrap("setclipboard", function(pk) return tostring(pk[1]):sub(1, 200) end)
+-- which game modules it reads: that is where its knowledge of the game comes from
+do
+	local orig = env.require or require
+	env.require = function(m, ...)
+		if active then
+			local d = typeof(m) == "Instance" and full(m) or tostring(m)
+			if not S.requires[d] then S.requires[d] = true; log("FN require " .. d) end
+		end
+		return orig(m, ...)
+	end
+end
+-- every chunk of code it loads, saved as is (obfuscated or not)
+do
+	local orig = env.loadstring or loadstring
+	env.loadstring = function(src, name, ...)
+		if active and type(src) == "string" then
+			S.sources = S.sources + 1
+			local file = ("%s/src_%d.lua"):format(DIR, S.sources)
+			pcall(_writefile, file, src)
+			log(("SOURCE #%d loaded (%d bytes) -> %s"):format(S.sources, #src, file))
+		end
+		return orig(src, name, ...)
+	end
+end
+
+-- pending queue -> log (remotes throttled per remote+side when spamming; EXEC remotes never throttled)
+local rate = {}
+local function allowed(key)
+	local now = os.clock()
+	local r = rate[key]
+	if not r or now - r.t > 5 then r = { t = now, n = 0 }; rate[key] = r end
+	r.n = r.n + 1
+	if r.n <= 8 then return true end
+	if r.n == 9 then log("(" .. key .. " is spamming - throttled)") end
+	return r.n % 50 == 0
+end
+task.spawn(function()
+	while active or #pending > 0 do
+		task.wait(0.05)
+		while #pending > 0 do
+			local q = table.remove(pending, 1)
+			if q[2] == "fn" then
+				log(("FN %s %s"):format(q[1], q[6] or ""))
+			elseif q[1] == "HTTP" then
+				log(("HTTP %s %s"):format(q[2], tostring(q[3][1])))
+			else
+				local target = full(q[1])
+				local key = q[4] .. " " .. target
+				local args = fmtArgs(q[3])
+				count(S.remotes, q[4] .. " " .. q[2] .. " " .. target, args)
+				if q[4] == "EXEC" or allowed(key) then
+					local line = ("REMOTE %s %s %s (%s)"):format(q[4], q[2], target, args)
+					if q[5] then line = line .. " -> " .. fmtArgs(q[5]) end
+					log(line)
+				end
+			end
+		end
+	end
+end)
+
+-- INCOMING (server -> client) -----------------------------------------------------------------------------------------------------
+local function watchIncoming(r)
+	if r:IsA("RemoteEvent") or r:IsA("UnreliableRemoteEvent") then
+		conn(r.OnClientEvent:Connect(function(...)
+			if not active then return end
+			local key = "IN " .. r.Name
+			count(S.incoming, full(r), fmtArgs(table.pack(...)))
+			if allowed(key) then log(("INCOMING %s (%s)"):format(full(r), fmtArgs(table.pack(...)))) end
+		end))
+	end
+end
+for _, d in ipairs(RS:GetDescendants()) do pcall(watchIncoming, d) end
+conn(RS.DescendantAdded:Connect(function(d) pcall(watchIncoming, d) end))
+
+-- TRACK: you + your car ---------------------------------------------------------------------------------------------------------
+local function myCar()
+	local v = workspace:FindFirstChild("Vehicles")
+	return v and v:FindFirstChild(lp.Name)
+end
+local lastMe, lastCar, lastLine = nil, nil, 0
+conn(RunService.Heartbeat:Connect(function()
+	if not active then return end
+	local now = os.clock()
+	if now - lastLine < 0.1 then return end
+	lastLine = now
+	local h = hrp()
+	local c = lp.Character
+	local hum = c and c:FindFirstChildOfClass("Humanoid")
+	if h then
+		local p = h.Position
+		if lastMe and (p - lastMe).Magnitude > 30 then log(("JUMP me %.0f st %s -> %s"):format((p - lastMe).Magnitude, v3(lastMe), v3(p))) end
+		if not lastMe or (p - lastMe).Magnitude > 1.5 then
+			log(("TRACK me %s v=%.0f state=%s seat=%s"):format(v3(p), h.AssemblyLinearVelocity.Magnitude, hum and hum:GetState().Name or "?",
+				hum and hum.SeatPart and hum.SeatPart.Name or "-"))
+			lastMe = p
+		end
+	end
+	local car = myCar()
+	if car then
+		local ok, cf = pcall(car.GetPivot, car)
+		if ok then
+			local p = cf.Position
+			if lastCar and (p - lastCar).Magnitude > 30 then log(("JUMP car %.0f st %s -> %s"):format((p - lastCar).Magnitude, v3(lastCar), v3(p))) end
+			if not lastCar or (p - lastCar).Magnitude > 3 then
+				local seat = car:FindFirstChild("DriveSeat", true)
+				log(("TRACK car %s v=%.0f anchored=%s"):format(v3(p), seat and seat.AssemblyLinearVelocity.Magnitude or -1, seat and tostring(seat.Anchored) or "?"))
+				lastCar = p
+			end
+		end
+	end
+end))
+
+-- humanoid + tools
+local function watchChar(c)
+	local hum = c:WaitForChild("Humanoid", 10)
+	if not hum then return end
+	conn(hum:GetPropertyChangedSignal("SeatPart"):Connect(function() log(hum.SeatPart and ("SEAT in " .. full(hum.SeatPart)) or "SEAT out") end))
+	conn(hum.StateChanged:Connect(function(_, new) if active then log("STATE " .. new.Name) end end))
+	conn(hum.Died:Connect(function() log("DIED") end))
+	for _, p in ipairs({ "WalkSpeed", "JumpPower", "HipHeight", "PlatformStand", "Sit" }) do
+		conn(hum:GetPropertyChangedSignal(p):Connect(function() if active then log(("HUMANOID %s = %s"):format(p, tostring(hum[p]))) end end))
+	end
+	conn(c.ChildAdded:Connect(function(t) if t:IsA("Tool") then log(("TOOL equipped %s attrs=%s"):format(t.Name, fmt(t:GetAttributes()))) end end))
+	conn(c.ChildRemoved:Connect(function(t) if t:IsA("Tool") then log("TOOL unequipped " .. t.Name) end end))
+end
+if lp.Character then task.spawn(watchChar, lp.Character) end
+conn(lp.CharacterAdded:Connect(function(c) log("CHARACTER respawned"); task.spawn(watchChar, c) end))
+local bp = lp:FindFirstChild("Backpack")
+if bp then
+	conn(bp.ChildAdded:Connect(function(t) log(("BACKPACK + %s (%s) attrs=%s"):format(t.Name, t.ClassName, fmt(t:GetAttributes()))) end))
+	conn(bp.ChildRemoved:Connect(function(t) log("BACKPACK - " .. t.Name) end))
+end
+conn(workspace:GetPropertyChangedSignal("Gravity"):Connect(function() log("workspace.Gravity = " .. workspace.Gravity) end))
+local MOVERS = { BodyVelocity = true, BodyPosition = true, BodyGyro = true, BodyForce = true, BodyThrust = true, BodyAngularVelocity = true,
+	LinearVelocity = true, AngularVelocity = true, AlignPosition = true, AlignOrientation = true, VectorForce = true, Torque = true,
+	Weld = true, WeldConstraint = true, Motor6D = true }
+conn(workspace.DescendantAdded:Connect(function(d)
+	if not active or not MOVERS[d.ClassName] then return end
+	local c, car = lp.Character, myCar()
+	if (c and d:IsDescendantOf(c)) or (car and d:IsDescendantOf(car)) then log("MOVER added " .. d.ClassName .. " in " .. full(d.Parent)) end
+end))
+
+-- DATA: the game's player-data table (money, inventory ...) ------------------------------------------------------------------------
+local data
+local function findData()
+	if type(_getgc) ~= "function" then return end
+	pcall(function()
+		for i, t in ipairs(_getgc(true)) do
+			if type(t) == "table" and type(rawget(t, "money")) == "number" and rawget(t, "globalTransferCooldown") ~= nil then data = t; break end
+			if i % 5000 == 0 then task.wait() end
+		end
+	end)
+	log(data and "DATA player data found" or "DATA player data NOT found")
+	if data then log("DATA start " .. fmt(data)) end
+end
+local function flat(t, prefix, outT, depth, seen)
+	if depth > 4 or seen[t] then return end
+	seen[t] = true
+	for k, v in pairs(t) do
+		local key = prefix .. tostring(k)
+		if type(v) == "table" then flat(v, key .. ".", outT, depth + 1, seen)
+		elseif type(v) ~= "function" and type(v) ~= "userdata" then outT[key] = tostring(v) end
+	end
+end
+task.spawn(function()
+	findData()
+	local prev = {}
+	if data then flat(data, "", prev, 0, {}) end
+	while active and data do
+		task.wait(0.5)
+		local cur = {}
+		pcall(flat, data, "", cur, 0, {})
+		for k, v in pairs(cur) do if prev[k] ~= v then log(("DATA %s: %s -> %s"):format(k, tostring(prev[k]), v)) end end
+		for k, v in pairs(prev) do if cur[k] == nil then log(("DATA %s: %s -> (gone)"):format(k, v)) end end
+		prev = cur
+	end
+end)
+
+-- GUI: game screens opening / closing (shop, keypad, phone ...) ---------------------------------------------------------------------
+local pg = lp:FindFirstChildOfClass("PlayerGui")
+if pg then
+	local function watchGui(g)
+		if g:IsA("ScreenGui") then
+			conn(g:GetPropertyChangedSignal("Enabled"):Connect(function() if active then log(("GUI %s Enabled=%s"):format(g.Name, tostring(g.Enabled))) end end))
+			for _, f in ipairs(g:GetChildren()) do
+				if f:IsA("GuiObject") then
+					conn(f:GetPropertyChangedSignal("Visible"):Connect(function() if active then log(("GUI %s.%s Visible=%s"):format(g.Name, f.Name, tostring(f.Visible))) end end))
+				end
+			end
+		end
+	end
+	for _, g in ipairs(pg:GetChildren()) do watchGui(g) end
+	conn(pg.ChildAdded:Connect(function(g) log("GUI added " .. g.Name); watchGui(g) end))
+	conn(pg.ChildRemoved:Connect(function(g) log("GUI removed " .. g.Name) end))
+end
+
+-- ROBBERY state ---------------------------------------------------------------------------------------------------------------------
+local rob = workspace:FindFirstChild("Robberies")
+local doneRob, stopping = {}, false
+local finish
+local function opened(i)
+	local cur = i
+	while cur and cur.Parent and cur.Parent ~= rob do cur = cur.Parent end
+	local root = (cur and cur.Parent == rob) and cur.Name or "?"
+	log(("==================== MARK: %s opened (%s) me=%s ===================="):format(root, i.Name, hrp() and v3(hrp().Position) or "?"))
+	local n = root:lower()
+	if n:find("bank") then doneRob.bank = true elseif n:find("jewel") then doneRob.jeweler = true elseif n:find("club") then doneRob.club = true end
+	if doneRob.bank and doneRob.jeweler and doneRob.club and not stopping then
+		stopping = true
+		log("all three robbed: stopping in 45 s")
+		task.delay(45, function() finish("bank + jeweler + club all robbed") end)
+	end
+end
+local watched = {}
+local function watchRob(i)
+	if watched[i] then return end
+	watched[i] = true
+	conn(i.AttributeChanged:Connect(function(a)
+		if not active then return end
+		local v = i:GetAttribute(a)
+		log(("ROBBERY %s @%s = %s"):format(full(i), a, fmt(v)))
+		if (a == "Opened" or a == "Open" or a == "Robbed") and v == true then opened(i) end
+	end))
+	if i:IsA("ValueBase") then
+		conn(i.Changed:Connect(function(v) if active then log(("ROBBERY %s = %s"):format(full(i), fmt(v))) end end))
+	end
+end
+if rob then
+	for _, d in ipairs(rob:GetDescendants()) do watchRob(d) end
+	watchRob(rob)
+	conn(rob.DescendantAdded:Connect(function(d) watchRob(d) end))
+	-- starting state of every robbery (open / cooldown attributes) so the log says what was already robbed
+	for _, r in ipairs(rob:GetChildren()) do log(("ROBBERY start %s attrs=%s"):format(r.Name, fmt(r:GetAttributes()))) end
+end
+log(("start: me=%s car=%s gravity=%s"):format(hrp() and v3(hrp().Position) or "?", myCar() and v3(myCar():GetPivot().Position) or "none", tostring(workspace.Gravity)))
+
+-- FINISH ----------------------------------------------------------------------------------------------------------------------------
+local function summary(why)
+	local L = { "SCRIPT SPY SUMMARY  (" .. tostring(why) .. ", " .. ("%.0f"):format(os.clock() - T0) .. " s, " .. #out .. " log lines)", "" }
+	local function block(title, tbl)
+		L[#L + 1] = "== " .. title
+		local keys = {}
+		for k in pairs(tbl) do keys[#keys + 1] = k end
+		table.sort(keys, function(a, b) return tbl[a].n > tbl[b].n end)
+		for _, k in ipairs(keys) do L[#L + 1] = ("  x%-5d %s   e.g. %s"):format(tbl[k].n, k, tostring(tbl[k].ex):sub(1, 220)) end
+		L[#L + 1] = ""
+	end
+	block("REMOTES (EXEC = the other script)", S.remotes)
+	block("METHODS the other script called", S.calls)
+	block("PROPERTIES the other script wrote", S.sets)
+	block("EXECUTOR FUNCTIONS it used", S.fns)
+	block("INCOMING from the server", S.incoming)
+	L[#L + 1] = "== URLS"
+	for _, u in ipairs(S.urls) do L[#L + 1] = "  " .. u end
+	L[#L + 1] = "== GAME MODULES it required"
+	for k in pairs(S.requires) do L[#L + 1] = "  " .. k end
+	L[#L + 1] = ("== SOURCES saved: %d (workspace/%s/src_N.lua)"):format(S.sources, DIR)
+	return table.concat(L, "\n")
+end
+local function save(why)
+	pcall(_writefile, DIR .. "/log.txt", table.concat(out, "\n"))
+	local s = summary(why)
+	pcall(_writefile, DIR .. "/summary.txt", s)
+	return s
+end
+function finish(why)
+	if finished then return end
+	finished, active = true, false
+	log("FINISH: " .. tostring(why))
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	local s = save(why)
+	pcall(_setclipboard, s)
+	print(("[spy] done: %d lines -> workspace/%s/log.txt + summary.txt (summary copied)"):format(#out, DIR))
+end
+env.ScriptSpy = { Finish = finish }
+-- saved every 10 s too, so a crash or a kick does not lose the run
+task.spawn(function() while active do task.wait(10); if active then save("running") end end end)
+
+conn(UIS.InputBegan:Connect(function(i, gp)
+	if i.KeyCode == Enum.KeyCode.End then finish("End pressed")
+	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed") end
+end))
+task.delay(1200, function() finish("20 minute limit") end)
+print("[spy] recording everything. Now run the other script. Stops after bank + jeweler + club (+45 s), or press End / ;")
+log("recording started")
