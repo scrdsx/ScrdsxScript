@@ -435,6 +435,7 @@ local function fly(dest, label)
 	check()
 	local m = car()
 	if not (m and seated()) then error("not in your car", 0) end
+	if dest.Y < -3 then error(("target is under the map (y %.0f), not flying there"):format(dest.Y), 0) end
 	startLoops()
 	noclip = true
 	pin = nil
@@ -1310,7 +1311,8 @@ local function nearestDealer()
 	if not (root and h) then return nil end
 	local best, bd
 	for _, d in ipairs(root:GetDescendants()) do
-		if d:IsA("BasePart") and d:GetAttribute("ItemStore") == "Dealer" then
+		-- one dealer entry sits ~20 studs UNDER the map (the car was flown down there and got stuck): never a target
+		if d:IsA("BasePart") and d:GetAttribute("ItemStore") == "Dealer" and d.Position.Y > -3 then
 			local dd = (d.Position - h.Position).Magnitude
 			if not bd or dd < bd then best, bd = d, dd end
 		end
@@ -1823,6 +1825,25 @@ function Farm.Stop()
 	if h and not h.SeatPart and pin then pcall(function() hrp().CFrame = pin end) end
 end
 
+-- gets a stuck / under-the-map car back onto the street right where it is (also works with the farm stopped)
+function Farm.Rescue()
+	local m = car()
+	if not m then notify("no car found", "warn"); return end
+	Farm.Running, stopFlag = false, true
+	holdCar, pin, noclip, sinkCar = nil, nil, false, false
+	pcall(stopLoops)
+	local p = m:GetPivot().Position
+	local up = ground(Vector3.new(p.X, 150, p.Z), 0) + Vector3.new(0, 5, 0)
+	pcall(function() m:PivotTo(CFrame.new(up) * levelYaw(m:GetPivot())) end)
+	for _, pt in ipairs(partsOf(m)) do pcall(function() pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end) end
+	local h = hum()
+	if h and not h.SeatPart then
+		local st = seat()
+		if st then pcall(function() hrp().CFrame = st.CFrame + Vector3.new(0, 3, 0) end); task.wait(0.15); pcall(function() st:Sit(h) end) end
+	end
+	notify(("car put back on the street at y %.0f"):format(up.Y), "success")
+	changed()
+end
 function Farm.Relearn()
 	task.spawn(function()
 		say("reading ids from the game")
