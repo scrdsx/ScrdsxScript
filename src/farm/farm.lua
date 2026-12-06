@@ -1458,6 +1458,20 @@ local function throwBomb(at, label)
 		end
 		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f (pin %.1f) bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, pin and (pin.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
 		fire("aim", -0.875)
+		-- whatever text the game puts on screen in the next seconds (an error toast would say why the throw is refused)
+		local toasts, tconn = {}, nil
+		pcall(function()
+			tconn = lp.PlayerGui.DescendantAdded:Connect(function(d)
+				if d:IsA("TextLabel") then
+					task.defer(function()
+						local t = d.Text
+						if t and #t > 2 and #toasts < 8 then toasts[#toasts + 1] = t:sub(1, 60) end
+					end)
+				end
+			end)
+		end)
+		Farm.LastToasts = toasts
+		task.delay(3, function() if tconn then pcall(function() tconn:Disconnect() end) end end)
 		fire("bomb", tool, at)
 		Farm.ThrowAt = os.clock()
 		traceBlast(label)
@@ -1484,6 +1498,12 @@ local function throwBomb(at, label)
 		end
 		flog(label .. ": the server did not take the throw: " .. bombReport())
 		flog(("%s: target %.0f,%.0f,%.0f; server pushed meanwhile: %s"):format(label, at.X, at.Y, at.Z, incomingSince(Farm.ThrowAt or 0)))
+		flog(("%s: on screen meanwhile: %s | my attrs: %s"):format(label, #(Farm.LastToasts or {}) > 0 and table.concat(Farm.LastToasts, " / ") or "nothing", (function()
+			local a = {}
+			pcall(function() for k, v in pairs(lp:GetAttributes()) do a[#a + 1] = k .. "=" .. tostring(v) end end)
+			pcall(function() for k, v in pairs(char():GetAttributes()) do a[#a + 1] = "c." .. k .. "=" .. tostring(v) end end)
+			return #a > 0 and table.concat(a, ",", 1, math.min(#a, 12)) or "none"
+		end)()))
 		pcall(function() hum():UnequipTools() end)
 		-- a rejected throw with the right position and tool is most likely a cooldown / state check on the server: wait it out
 		-- instead of hammering (the bank throw 80 s earlier was taken, the club's was not)
