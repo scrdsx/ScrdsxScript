@@ -73,7 +73,7 @@ end)
 local SAVE = "feyzi_farm.json"
 local function save()
 	pcall(function()
-		if writefile then writefile(SAVE, Http:JSONEncode({ remotes = R, ids = ID, buyArgs = BUY_ARGS })) end
+		if writefile then writefile(SAVE, Http:JSONEncode({ remotes = R, ids = ID, buyArgs = BUY_ARGS, spawn = Farm.SpawnCall })) end
 	end)
 end
 local function load()
@@ -85,6 +85,7 @@ local function load()
 		for k, v in pairs(d.remotes or {}) do if type(v) == "string" and k ~= "detonate" then R[k] = v end end
 		for k, v in pairs(d.ids or {}) do if type(v) == "string" then ID[k] = v end end
 		if type(d.buyArgs) == "table" and #d.buyArgs > 0 then BUY_ARGS = d.buyArgs end
+		if type(d.spawn) == "table" and type(d.spawn.remote) == "string" and type(d.spawn.args) == "table" then Farm.SpawnCall = d.spawn end
 	end)
 end
 
@@ -162,9 +163,27 @@ end
 
 -- passive learner (called from the loot module's FireServer hook for every call the game makes)
 local zeroArg = {} -- recent zero-argument calls, to find the keypad-code remote when a safe opens
+local recentCalls = {} -- the game's own calls made by hand (not while the farm runs): the car-out call is found in here
+local function encodeArg(v)
+	if type(v) == "string" or type(v) == "number" or type(v) == "boolean" then return v end
+	if typeof(v) == "Instance" then return { inst = v:GetFullName() } end
+	return nil
+end
 function Farm.Tap(r, ...)
 	if selfFire or Loot.Busy then return end -- our own calls and the quick loot's teach nothing
 	local n = select("#", ...)
+	if not Farm.Running and n <= 4 then
+		local args = {}
+		for i = 1, n do
+			local e = encodeArg((select(i, ...)))
+			if e == nil then args = nil; break end
+			args[#args + 1] = e
+		end
+		if args then
+			recentCalls[#recentCalls + 1] = { remote = r.Name, args = args, t = os.clock() }
+			if #recentCalls > 12 then table.remove(recentCalls, 1) end
+		end
+	end
 	local a, b, c = ...
 	if Farm.LearnDetonate and r.Name ~= R.interact and r.Name ~= R.bomb and r.Name ~= R.hit and r.Name ~= R.code and r.Name ~= R.submit then
 		local okArgs = n <= 2
@@ -322,8 +341,29 @@ local function traceHp(h)
 				end
 			end
 		end
-		flog(("hp %.0f -> %.0f, state %s, seated %s, at %s, near: %s"):format(lastHp, hp, tostring(h:GetState()), tostring(h.SeatPart ~= nil),
-			r and ("(%.0f,%.0f,%.0f)"):format(r.Position.X, r.Position.Y, r.Position.Z) or "?", #near > 0 and table.concat(near, ", ", 1, math.min(#near, 5)) or "nobody"))
+		-- NPCs (guards, police) and anything that looks like a projectile / fire / explosion within 60 st: the club took 66 hp with "nobody" near
+		local things = {}
+		if r then
+			pcall(function()
+				local Pls = game:GetService("Players")
+				local seenM = {}
+				for _, p in ipairs(workspace:GetPartBoundsInRadius(r.Position, 80)) do
+					if #things >= 6 then break end
+					local m = p:FindFirstAncestorOfClass("Model")
+					if m and not seenM[m] and m ~= char() and m:FindFirstChildOfClass("Humanoid") and not Pls:GetPlayerFromCharacter(m) then
+						seenM[m] = true
+						things[#things + 1] = ("npc %s %.0f st"):format(m.Name, (p.Position - r.Position).Magnitude)
+					elseif (p.Position - r.Position).Magnitude < 25 then
+						local n = p:GetFullName():lower()
+						if n:find("bomb") or n:find("explo") or n:find("bullet") or n:find("projectile") or n:find("laser") or p:FindFirstChildWhichIsA("Fire") then
+							things[#things + 1] = p:GetFullName():sub(-44)
+						end
+					end
+				end
+			end)
+		end
+		flog(("hp %.0f -> %.0f, state %s, seated %s, at %s, near: %s, things: %s"):format(lastHp, hp, tostring(h:GetState()), tostring(h.SeatPart ~= nil),
+			r and ("(%.0f,%.0f,%.0f)"):format(r.Position.X, r.Position.Y, r.Position.Z) or "?", #near > 0 and table.concat(near, ", ", 1, math.min(#near, 5)) or "nobody", #things > 0 and table.concat(things, " | ") or "none"))
 	end
 	lastHp = hp
 end
@@ -345,6 +385,66 @@ local function car()
 	return v and v:FindFirstChild(lp.Name)
 end
 local function seat() local c = car(); return c and c:FindFirstChild("DriveSeat", true) end
+-- THE CAR-OUT CALL: nobody knows the game's call that takes the car out, so it is learned: the first time a car named after you appears
+-- while you are doing it by hand, the game call made in the 4 s before it is saved (feyzi_farm.json) and repeated whenever the car is gone
+-- (after a server hop, after the car was destroyed).
+local function findRemoteNamed(name)
+	for _, d in ipairs(RS:GetDescendants()) do
+		if d.Name == name and (d:IsA("RemoteEvent") or d:IsA("RemoteFunction")) then return d end
+	end
+end
+local function decodeArg(v)
+	if type(v) == "table" and type(v.inst) == "string" then
+		local cur = game
+		for part in v.inst:gmatch("[^%.]+") do
+			cur = cur and cur:FindFirstChild(part)
+			if not cur then return nil end
+		end
+		return cur
+	end
+	return v
+end
+local function ensureCar(timeout)
+	if car() then return true end
+	local sp = Farm.SpawnCall
+	if not sp then return false end
+	local r = findRemoteNamed(sp.remote)
+	if not r then flog("car spawn: remote " .. tostring(sp.remote) .. " does not exist (renamed?)"); return false end
+	local args = {}
+	for i = 1, #sp.args do args[i] = decodeArg(sp.args[i]) end
+	flog(("car spawn: calling %s with %d argument(s)"):format(sp.remote, #sp.args))
+	selfFire = true
+	pcall(function() if r:IsA("RemoteFunction") then r:InvokeServer(table.unpack(args, 1, #sp.args)) else r:FireServer(table.unpack(args, 1, #sp.args)) end end)
+	selfFire = false
+	local t = os.clock()
+	while os.clock() - t < (timeout or 10) do
+		if car() and seat() then flog(("car spawn: the car is out after %.1f s"):format(os.clock() - t)); task.wait(1.5); return true end
+		task.wait(0.25)
+	end
+	flog("car spawn: no car after the call")
+	return false
+end
+local spawnConn
+local function watchCarSpawn()
+	if spawnConn then pcall(function() spawnConn:Disconnect() end); spawnConn = nil end
+	local vf = workspace:FindFirstChild("Vehicles")
+	if not vf then return end
+	spawnConn = vf.ChildAdded:Connect(function(c)
+		if c.Name ~= lp.Name or Farm.Running then return end
+		local now = os.clock()
+		local known = {}
+		for _, v in pairs(R) do known[v] = true end
+		for i = #recentCalls, 1, -1 do
+			local c2 = recentCalls[i]
+			if now - c2.t < 4 and not known[c2.remote] then
+				Farm.SpawnCall = { remote = c2.remote, args = c2.args }
+				flog(("learned the car-out call: %s with %d argument(s)"):format(c2.remote, #c2.args))
+				save()
+				return
+			end
+		end
+	end)
+end
 local function seated()
 	local h, s = hum(), seat()
 	return h and s and h.SeatPart == s
@@ -722,6 +822,7 @@ end
 local function enterCar()
 	check()
 	local s = seat()
+	if not s and ensureCar(12) then s = seat() end
 	if not s then error("your car is gone", 0) end
 	-- stand beside the driver's door like before (that way worked every time), then the server-side seat call (start, stop) first,
 	-- the recorded stop + cancel + Humanoid.Sit second, and Seat:Sit last
@@ -793,15 +894,20 @@ local function lootHere(folder, label, secs, wide)
 	-- wide (the bank): like the other script, start EVERY pile of the room at once, one round per call; only piles within 10 st can finish
 	if wide then Loot.Reach, Loot.MaxRounds = 60, 1 end
 	local t = os.clock()
+	local c0 = Loot.Count
 	local ok, err = pcall(function()
 		while os.clock() - t < secs do
 			check()
 			if not anyEnabled(folder) then return end
 			say(label .. ": looting from here")
+			local c1 = Loot.Count
 			local ran = Loot.Run(true)
 			if ran then
 				task.wait(0.1)
 				while Loot.Busy do check(); task.wait(0.1) end
+				-- a whole round held for ~5 s and the server took nothing: what is in reach cannot be taken from here (door 2 held 7 piles for
+				-- 40 s that way), so do not keep holding
+				if Loot.Count == c1 then return end
 			else
 				task.wait(0.4)
 			end
@@ -809,6 +915,7 @@ local function lootHere(folder, label, secs, wide)
 	end)
 	Loot.Reach, Loot.MaxRounds = nil, nil
 	if not ok then error(err, 0) end
+	return Loot.Count - c0
 end
 local function lootAll(folder, label)
 	local t, tries = os.clock(), 0
@@ -1079,6 +1186,19 @@ local function throwBomb(at, label)
 		end
 		standSolid()
 		task.wait(0.5 + attempt * 0.4)
+		do
+			-- the body and the pinned spot must agree before the throw: the club log read the body 520 st from the target (the bomb is
+			-- thrown from where the SERVER has you) while the pin said 7 st
+			local rr = hrp()
+			if rr and pin then
+				local off = (rr.Position - pin.Position).Magnitude
+				if off > 6 then
+					flog(("%s: body is %.0f st from the pinned spot before the throw, moving it back"):format(label, off))
+					pcall(function() rr.CFrame = pin end)
+					task.wait(0.6)
+				end
+			end
+		end
 		local c = char()
 		local r = hrp()
 		local c0 = bombCount()
@@ -1092,7 +1212,7 @@ local function throwBomb(at, label)
 			end
 			task.wait(0.17)
 		end
-		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
+		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f (pin %.1f) bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, pin and (pin.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
 		fire("aim", -0.875)
 		fire("bomb", tool, at)
 		Farm.ThrowAt = os.clock()
@@ -1172,6 +1292,11 @@ local function detonate(opened, label)
 	while os.clock() - t < 6 do
 		check()
 		if opened() then return true end
+		do
+			-- something is killing you while you wait (the club run lost 66 hp with nobody near): leave instead of standing there
+			local hh = hum()
+			if hh and hh.Health < 45 then flog(("%s: hp %d while waiting for the blast: leaving"):format(label, hh.Health)); return false end
+		end
 		if os.clock() - lastTrace >= 1 then
 			lastTrace = os.clock()
 			local h, r = hum(), hrp()
@@ -1735,10 +1860,16 @@ JOBS.bank = { name = "Bank · vault", run = function()
 		-- the rest lies behind the two "Destroyable Door"s (the earlier recorded big run punched them): F-key punches, then loot stops in each room.
 		-- time-boxed: the police come while you stand in the bank
 		local function lootStops(list, label)
+			local misses = 0
 			for _, p in ipairs(list) do
-				if os.clock() - tBlast > 75 or not anyEnabled(bank) then return end
+				if os.clock() - tBlast > 60 or not anyEnabled(bank) then return end
 				walk(p - Vector3.new(0, 3, 0), label .. ": loot stop", 75, true)
-				lootHere(bank, label, 2.6)
+				local got = lootHere(bank, label, 2.6)
+				flog(("%s: that stop picked up %d"):format(label, got or 0))
+				if (got or 0) == 0 then
+					misses = misses + 1
+					if misses >= 2 then flog(label .. ": nothing more to take here, moving on"); return end
+				end
 			end
 		end
 		if anyEnabled(bank) and os.clock() - tBlast < 40 then
@@ -2506,7 +2637,20 @@ function Farm.Start()
 	lastStart = os.clock()
 	local h = hum()
 	if not h then notify("no character", "warn"); return end
-	if not car() then notify("your car is not out (I do not know the spawn call yet): take it out once, then switch Autofarm on", "warn"); return false end
+	if not car() then
+		if Farm.SpawnCall and not Farm.Spawning then
+			Farm.Spawning = true
+			notify("Autofarm: taking the car out first", "info")
+			task.spawn(function()
+				local ok = ensureCar(12)
+				Farm.Spawning = false
+				if ok and not Farm.Running then Farm.Start() end
+			end)
+			return
+		end
+		notify("your car is not out and its spawn call is not learned yet: take the car out by hand ONCE (it is learned from that), then switch Autofarm on", "warn")
+		return false
+	end
 	-- not sitting in it? the farm walks to it and gets in by itself (every job starts with that)
 	Loot.EnsureHook()
 	Loot.Tap = Farm.Tap
@@ -2514,6 +2658,22 @@ function Farm.Start()
 	if not remote("interact") then notify("the interact remote changed: pick up one money pile by hand so I learn it", "warn"); return end
 	Farm.Running, stopFlag = true, false
 	changed()
+	task.spawn(function() -- the car vanishing (destroyed by a blast, despawned) leaves a line with where it was and what happened to you
+		local lastPos, had = nil, car() ~= nil
+		while alive() do
+			local m = car()
+			if m then
+				local ok, pv = pcall(m.GetPivot, m)
+				if ok then lastPos = pv.Position end
+			end
+			if had and not m then
+				local h = hum()
+				flog(("THE CAR IS GONE (last at %s) hp=%s seated=%s job=%s"):format(lastPos and ("(%.0f,%.0f,%.0f)"):format(lastPos.X, lastPos.Y, lastPos.Z) or "?", h and ("%.0f"):format(h.Health) or "?", tostring(h and h.SeatPart ~= nil), tostring(Farm.Info)))
+			end
+			had = m ~= nil
+			task.wait(0.4)
+		end
+	end)
 	task.spawn(function()
 		findData()
 		surfaceCar() -- started while the car is still parked under the map
@@ -2661,15 +2821,20 @@ function Farm.Init()
 	if env.FeyziAutoFarm then
 		env.FeyziAutoFarm = nil
 		task.spawn(function()
-			notify("Autofarm: after the server hop: take your car out, the farm starts by itself", "info")
+			notify(Farm.SpawnCall and "Autofarm: after the server hop: taking the car out and starting" or "Autofarm: after the server hop: take your car out, the farm starts by itself", "info")
 			local t = os.clock()
+			task.wait(5) -- the new server is still loading the character and the world
 			while os.clock() - t < 300 and not Farm.Running do
-				if hum() and car() then task.wait(2); if not Farm.Running then Farm.Start() end; return end
+				if hum() then
+					if not car() and Farm.SpawnCall then ensureCar(12) end
+					if car() then task.wait(2); if not Farm.Running then Farm.Start() end; return end
+				end
 				task.wait(1)
 			end
 		end)
 	end
 	pcall(watchGrants)
+	pcall(watchCarSpawn)
 	Loot.Tap = Farm.Tap
 	Loot.EnsureHook()
 	watchSafes()
@@ -2683,6 +2848,7 @@ function Farm.Destroy()
 	stopLoops()
 	for _, c in ipairs(grantConns) do c:Disconnect() end
 	grantConns = {}
+	if spawnConn then pcall(function() spawnConn:Disconnect() end); spawnConn = nil end
 	O.Destroy()
 	Farm.Notify, Farm.Changed = nil, nil
 end
