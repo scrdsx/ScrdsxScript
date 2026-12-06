@@ -21,7 +21,7 @@ local Util = __import("client/utility")
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true,
-	BuyBombs = true, Park = true, Repeat = false, RepeatWait = 10,
+	BuyBombs = true, Sell = true, Park = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
 }
@@ -33,10 +33,10 @@ local R = {
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
 	hit = "8ac30d9c-afab-4c0d-8dd5-418e827190ed",      -- (): one punch; 5-7 of them ~0.5 s apart break a bank "Destroyable Door"
-	buy = nil,                                         -- ("Bomb", "Dealer"): learned from one buy by hand
-	equip = nil,                                       -- ("Bomb"): learned from one equip by hand
+	buy = "58d2b4de-4a76-4fdd-ae1b-8cbf62946a6c",      -- ("Bomb", "Dealer"): works from the car seat next to a dealer (big run)
+	equip = "34d67b1e-49a7-4709-9294-16ebc64b1fc6",    -- ("Bomb"): puts the bomb in your hand
 }
-local ID = { money = "Ljv", item = "OZp", keypad = "aeR", chair = "K7W", seat = "BLJ", dealer = nil }
+local ID = { money = "Ljv", item = "OZp", keypad = "aeR", chair = "K7W", seat = "BLJ", dealer = "Z56" }
 
 -- where things are (world positions from the recordings); the live parts are used whenever they are loaded
 local P = {
@@ -578,19 +578,20 @@ end
 -- bombs in the inventory. The game keeps its player data in one heap table (money / globalTransferCooldown, the same one the info bar
 -- reads); look in it for a "Bomb" key with a number, or an item entry named Bomb with a count. Each top-level branch is counted on its
 -- own and the biggest wins, so a hotbar that mirrors the inventory is not counted twice.
-local function bombsIn(t, depth, seen)
+local function bombsIn(t, depth, seen, want)
+	want = want or "bomb"
 	if depth > 5 or seen[t] then return 0 end
 	seen[t] = true
 	local n = 0
 	for k, v in pairs(t) do
-		if type(k) == "string" and k:lower() == "bomb" and type(v) == "number" then
+		if type(k) == "string" and k:lower() == want and type(v) == "number" then
 			n = n + v
 		elseif type(v) == "table" then
 			local nm = rawget(v, "name") or rawget(v, "id") or rawget(v, "item") or rawget(v, "itemName")
-			if type(nm) == "string" and nm:lower() == "bomb" then
+			if type(nm) == "string" and nm:lower() == want then
 				n = n + (tonumber(rawget(v, "count") or rawget(v, "amount") or rawget(v, "quantity") or rawget(v, "stack")) or 1)
 			else
-				n = n + bombsIn(v, depth + 1, seen)
+				n = n + bombsIn(v, depth + 1, seen, want)
 			end
 		end
 	end
@@ -618,6 +619,19 @@ end
 local function money()
 	local d = playerData()
 	return d and rawget(d, "money") or nil
+end
+-- gold bars you carry (inventory entry { name = "Gold", count = n }); they sell at a dealer for 1200 each
+local function goldCount()
+	local n = 0
+	pcall(function()
+		local d = playerData()
+		if d and type(rawget(d, "inventory")) == "table" then n = bombsIn(rawget(d, "inventory"), 1, {}, "gold") end
+	end)
+	pcall(function()
+		local pd = require(lp.PlayerScripts.Code.producer).producer:getState().playerData
+		if pd and pd.inventory then n = math.max(n, bombsIn(pd.inventory, 1, {}, "gold")) end
+	end)
+	return n
 end
 local function bombCount()
 	local n = 0
@@ -1182,6 +1196,72 @@ JOBS.buy = { name = "Dealer · bombs", run = function(need)
 	enterCar()
 end }
 
+-- SELL: the recorded farm drives up to a dealer and stays in the car; the gold is sold within ~1 s of being next to it, and it
+-- tops bombs up from the seat with the buy call. Two dealer stops were recorded; any other dealer gets a spot in front of it.
+local DEALER_STOPS = {
+	{ near = V(-1404.4, 3.4, 3184.9), land = V(-1404.6, 3.4, 3150.6), slide = V(-1404.4, 3.4, 3184.9) },
+	{ near = V(-996.8, 2.6, 2847.4), land = V(-996.8, 2.6, 2847.4) },
+}
+local function slideCar(to)
+	local m = car()
+	if not m then return end
+	local from = m:GetPivot().Position
+	local rot = levelYaw(m:GetPivot())
+	for i = 1, 3 do
+		holdCar = CFrame.new(from:Lerp(to, i / 3)) * rot
+		task.wait(0.1)
+	end
+	task.wait(0.1)
+	holdCar = nil
+	for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
+end
+JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
+	local gold = goldCount()
+	local needBombs = math.max(0, (bombsWanted or 0) - bombCount())
+	if gold < 1 and needBombs < 1 then flog("sell: no gold on you, nothing to buy"); return "skip" end
+	if not seated() then enterCar() end
+	local d = nearestDealer()
+	if not d then error("no dealer is loaded near you", 0) end
+	local stop
+	for _, st in ipairs(DEALER_STOPS) do
+		if (st.near - d.Position).Magnitude < 60 then stop = st; break end
+	end
+	if stop then
+		fly(ground(stop.land, 6), "Dealer")
+		task.wait(0.3)
+		if stop.slide then slideCar(ground(stop.slide, 6) + Vector3.new(0, 1, 0)) end
+	else
+		fly(ground(d.Position + d.CFrame.LookVector * 10, 6), "Dealer")
+	end
+	local cash0 = money()
+	if gold > 0 then
+		say(("Dealer: selling %d gold"):format(gold))
+		local t = os.clock()
+		while goldCount() > 0 and os.clock() - t < 4 do check(); task.wait(0.1) end
+		if goldCount() > 0 and ID.dealer then
+			-- not sold by just standing there: talk to the dealer once (start, stop) and give it a moment
+			interact(d, "dealer", "start"); task.wait(0.3); interact(d, "dealer", "stop")
+			t = os.clock()
+			while goldCount() > 0 and os.clock() - t < 3 do check(); task.wait(0.1) end
+			interact(d, "dealer", "cancel")
+			closeShop()
+		end
+		local left = goldCount()
+		flog(("sell: gold %d -> %d, money %s -> %s"):format(gold, left, tostring(cash0), tostring(money())))
+		if left > 0 then notify(("Dealer: %d gold did not sell (send me feyzi_farm_log.txt)"):format(left), "warn") end
+	end
+	local b0 = bombCount()
+	for _ = 1, needBombs + 2 do
+		if bombCount() - b0 >= needBombs then break end
+		check()
+		say(("Dealer: buying bombs (%d/%d)"):format(bombCount() - b0, needBombs))
+		fire("buy", table.unpack(BUY_ARGS))
+		task.wait(0.5)
+	end
+	if needBombs > 0 then flog(("sell stop bombs %d -> %d"):format(b0, bombCount())) end
+	if stop and stop.slide then slideCar(ground(stop.land, 6) + Vector3.new(0, 1, 0)) end
+end }
+
 local function park()
 	if not seated() then enterCar() end
 	local spot = ground(P.park, 20)
@@ -1228,6 +1308,22 @@ local function runOnce()
 		flog("already robbed, skipped: " .. table.concat(skipped, ", "))
 		notify("Already robbed (cooldown), skipping: " .. table.concat(skipped, ", "), "info")
 	end
+	-- a dealer stop after every robbery (sells the gold you picked up, tops the bombs up for what is still to come)
+	if Farm.Sell then
+		local out = {}
+		for _, p in ipairs(plan) do
+			out[#out + 1] = p
+			if p.job == JOBS.jeweler or p.job == JOBS.bank or p.job == JOBS.club then out[#out + 1] = { job = JOBS.sell } end
+		end
+		plan = out
+		for i, p in ipairs(plan) do
+			if p.job == JOBS.sell then
+				local later = 0
+				for j = i + 1, #plan do if plan[j].job == JOBS.bank or plan[j].job == JOBS.club then later = later + 1 end end
+				p.arg = later
+			end
+		end
+	end
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
 	if Farm.Park then names[#names + 1] = "Park under the map" end
@@ -1244,7 +1340,7 @@ local function runOnce()
 			Farm.PlanStorage, Farm.PlanOffice = p.storage, p.office
 			local ok, err = pcall(p.job.run, p.arg)
 			if ok then
-				O.Mark(i, "done")
+				O.Mark(i, err == "skip" and "skip" or "done")
 			elseif err == Stop then
 				error(Stop, 0)
 			else
