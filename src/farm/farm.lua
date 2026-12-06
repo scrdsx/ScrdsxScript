@@ -2163,6 +2163,42 @@ local function registerSpots(pos, floorY, reg)
 	rp.FilterDescendantsInstances = ex
 	local cand = {}
 	local los, nolos = 0, 0
+	-- THE RECORDED PUNCH STOOD EXACTLY IN LINE WITH THE REGISTER (0.1 st sideways, 2.4 st out): the punch is probably only taken from in front of
+	-- it. Ring spots at any angle (what every run so far used) are mostly diagonal or at its back. So the four axis spots of its body come
+	-- first: front, back, left, right, 2.4 st out, floor level, with a clear line to it.
+	local axisOut, axisNames = {}, {}
+	if reg then
+		local body = reg:FindFirstChild("Body", true)
+		if not (body and body:IsA("BasePart")) then
+			for _, d in ipairs(reg:GetDescendants()) do if d:IsA("BasePart") and d:GetAttribute("ItemStore") == nil then body = d; break end end
+		end
+		if body then
+			local lk, rt = body.CFrame.LookVector, body.CFrame.RightVector
+			local axes = {
+				{ "front", Vector3.new(lk.X, 0, lk.Z) }, { "back", Vector3.new(-lk.X, 0, -lk.Z) },
+				{ "right", Vector3.new(rt.X, 0, rt.Z) }, { "left", Vector3.new(-rt.X, 0, -rt.Z) },
+			}
+			for _, ax in ipairs(axes) do
+				if ax[2].Magnitude > 0.3 then
+					local d = ax[2].Unit
+					for _, rad in ipairs({ 2.4, 2.8, 2.0 }) do
+						local x, z = pos.X + d.X * rad, pos.Z + d.Z * rad
+						local res = workspace:Raycast(Vector3.new(x, pos.Y + 3, z), Vector3.new(0, -14, 0), rp)
+						if res and res.Normal.Y > 0.7 and math.abs(res.Position.Y - floorY) < 2.2 then
+							local hp = res.Position + Vector3.new(0, 3, 0)
+							local dir = pos - hp
+							local hit2 = workspace:Raycast(hp, dir.Unit * (dir.Magnitude + 1.5), rp)
+							if hit2 and hit2.Instance:IsDescendantOf(reg) then
+								axisOut[#axisOut + 1] = res.Position; axisNames[#axisNames + 1] = ax[1] .. " " .. rad
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+		flog(("Register: in-line spots with a clear line: %s"):format(#axisNames > 0 and table.concat(axisNames, ", ") or "none"))
+	end
 	for _, r in ipairs({ 2.2, 2.6, 3.0, 3.6, 4.5 }) do
 		for k = 0, 15 do
 			local a = k * math.pi / 8
@@ -2192,9 +2228,12 @@ local function registerSpots(pos, floorY, reg)
 			if math.abs((c.a - a2 + math.pi) % (2 * math.pi) - math.pi) < 1.2 then ok = false; break end
 		end
 		if ok then out[#out + 1] = c.p; used[#used + 1] = c.a end
-		if #out >= 3 then break end
+		if #out >= 2 then break end
 	end
-	return out
+	local all = {}
+	for _, v in ipairs(axisOut) do all[#all + 1] = v end
+	for _, v in ipairs(out) do all[#all + 1] = v end
+	return all
 end
 local function robRegister(entry)
 	local r, pos = entry.inst, entry.pos
@@ -2229,8 +2268,8 @@ local function robRegister(entry)
 		end
 		if bottom > 1e8 then bottom = pos.Y - 1 end
 		for _, f in ipairs(spots) do targets[#targets + 1] = { feet = f, face = pos, tag = "floor" } end
-		for _, f in ipairs(spots) do
-			local pt = nearestOn(r, Vector3.new(f.X, pos.Y, f.Z))
+		for fi, f in ipairs(spots) do
+			local pt = fi <= 2 and nearestOn(r, Vector3.new(f.X, pos.Y, f.Z)) or nil
 			if pt then
 				local flat = Vector3.new(f.X - pt.X, 0, f.Z - pt.Z)
 				if flat.Magnitude < 0.1 then flat = Vector3.new(0, 0, 1) end
@@ -2265,10 +2304,10 @@ local function robRegister(entry)
 			flog(("Register: %s spot, %.1f st from its surface"):format(tg.tag, sg or -1))
 		end
 		local hits0 = Farm.HitCount or 0
-		for n = 1, 12 do -- the door needed 7-15 F-key punches
+		for n = 1, 8 do -- 8 hits of 6 break the 48 hp register; the recorded punches came every 0.63 s
 			check()
 			punchKey()
-			task.wait(0.5)
+			task.wait(0.63)
 			if (r:GetAttribute("Health") or h0 or 0) < (h0 or 1e9) or r:GetAttribute("TimedOut") == true then landed = true; break end
 		end
 		flog(("Register: side %d -> Health %s (was %s), landed=%s, method %s, game hit calls seen: %d"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed), METHOD_NAMES[punchIdx], (Farm.HitCount or 0) - hits0))
