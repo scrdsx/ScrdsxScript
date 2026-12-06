@@ -640,24 +640,36 @@ local function levelYaw(cf)
 	return CFrame.lookAt(Vector3.zero, flat.Unit)
 end
 -- fly the car (you in it) to `dest` (a point on the ground), the way the measured farm does it
-local fly, walk
+local fly, walk, carBefore
+local leaveCar
 fly = function(dest, label)
 	check()
 	local m = car()
 	if Farm.Tween or not (m and seated()) then
 		-- on foot: the body itself is tweened to the spot (hidden under the map on the way), no car, no seat, nothing to be thrown out of
 		if seated() then
-			local h = hum()
-			if h then h.Sit = false; h.Jump = true end
-			task.wait(0.25)
-			local r = hrp()
+			-- really out of the seat first: a body that is still welded to it drags the whole car along when it is moved
+			pcall(leaveCar)
+			local h, r = hum(), hrp()
+			if h and h.SeatPart and r then
+				for _, w in ipairs(r:GetChildren()) do if w:IsA("Weld") or w:IsA("WeldConstraint") then pcall(function() w:Destroy() end) end end
+				h.Sit = false
+				task.wait(0.2)
+			end
+			r = hrp()
 			pin = r and r.CFrame or nil
+			flog(("tween: out of the seat = %s"):format(tostring(not (hum() and hum().SeatPart))))
 		end
 		startLoops()
+		local m0 = car()
+		carBefore = m0 and m0:GetPivot().Position or nil
 		local from = (pin and pin.Position) or (hrp() and hrp().Position) or dest
 		say(("%s: tweening %d st"):format(label, math.floor((Vector3.new(dest.X, 0, dest.Z) - Vector3.new(from.X, 0, from.Z)).Magnitude)))
 		flog(("tween %s: (%.0f,%.0f,%.0f) -> (%.0f,%.0f,%.0f) at %d st/s"):format(label, from.X, from.Y, from.Z, dest.X, dest.Y, dest.Z, Farm.TweenSpeed))
 		walk(dest, nil, Farm.TweenSpeed)
+		task.wait(0.5) -- let the server see the new position before anything is asked of it
+		local m1 = car()
+		if carBefore and m1 then flog(("tween: the car moved %.0f st while you tweened"):format((m1:GetPivot().Position - carBefore).Magnitude)) end
 		return
 	end
 	if dest.Y < -3 then error(("target is under the map (y %.0f), not flying there"):format(dest.Y), 0) end
@@ -861,7 +873,7 @@ fly = function(dest, label)
 end
 
 -- on foot ----------------------------------------------------------------------------------------------------------------------
-local function leaveCar()
+leaveCar = function()
 	local h = hum()
 	if not h then error("no character", 0) end
 	if not h.SeatPart then return end
