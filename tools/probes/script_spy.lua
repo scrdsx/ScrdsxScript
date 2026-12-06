@@ -1,6 +1,8 @@
 -- script_spy.lua : records EVERYTHING another script does while it runs, so its farm can be rebuilt properly.
 -- Run THIS first, then run the other script and let it do a full loop (dealer, bank, club, jeweler, park). Do not run Feyzi with it.
--- Stops by itself 45 s after bank + jeweler + club are all opened, or press End (or ; when not typing). 30 minute limit.
+-- v3: LEAVE IT ON. Records until you press End (or ;), 2 hours max, no auto stop. Every remote call carries WHERE the actor stands, which way it
+-- faces and what is closest (kind, distance to the surface, facing dot, state); NEAR lines every 0.5 s, HEADING = what it is walking toward,
+-- ANIM = every non-idle animation (the punch swing), HTTP/request bodies. The log is appended to disk every 10 s (no loss on a crash).
 -- v2: also traces thrown bombs (where they land / rest / attach), every Explosion (radius), destroyed robbery pieces, every health loss
 -- with your position + distance to the bombs + who stands near, the car spawning, robbery geometry. M = note in the log.
 -- Works while you play BY HAND too (best: rob the bank yourself, take the car out yourself, die if that is what happens).
@@ -22,12 +24,14 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("ReplicatedStorage")
+local CS = game:GetService("CollectionService")
 local lp = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 if env.ScriptSpy then pcall(env.ScriptSpy.Finish, "restarted") end
 
 -- our own copies of everything we hook, taken before anything is replaced
 local _writefile, _makefolder, _isfolder, _setclipboard = writefile, makefolder, isfolder, setclipboard
+local _appendfile = appendfile
 local _hookmetamethod, _newcclosure, _checkcaller, _getnamecallmethod = hookmetamethod, newcclosure or function(f) return f end, checkcaller, getnamecallmethod
 local _getgc = getgc
 
@@ -43,7 +47,7 @@ end)
 
 local T0 = os.clock()
 local out, conns, active, finished = {}, {}, true, false
-local MAX_LINES = 60000
+local MAX_LINES = 600000
 local function log(s)
 	if #out >= MAX_LINES then return end
 	out[#out + 1] = ("[+%8.2f] %s"):format(os.clock() - T0, s)
@@ -165,7 +169,7 @@ pcall(function()
 			elseif (m == "HttpGet" or m == "HttpGetAsync" or m == "HttpPost" or m == "HttpPostAsync") and exec() then
 				local url = tostring((...))
 				S.urls[#S.urls + 1] = url
-				pending[#pending + 1] = { "HTTP", m, table.pack(url), "EXEC" }
+				pending[#pending + 1] = { "HTTP", m, table.pack(url, select(2, ...)), "EXEC" }
 			elseif not QUIET[m] and exec() and typeof(self) == "Instance" and not ownGui(self) then
 				local pk = table.pack(...)
 				local key = ("CALL %s on %s %s"):format(m, self.ClassName, short(self))
@@ -243,8 +247,16 @@ wrap("getconnections", function(pk) return fmt(pk[1]) end)
 wrap("hookfunction", function(pk) return "hooks " .. tostring(pk[1]) end)
 wrap("hookmetamethod", function(pk) return "hooks " .. fmt(pk[1]) .. " " .. tostring(pk[2]) end)
 wrap("getgc", function(pk) return "getgc(" .. tostring(pk[1]) .. ")" end)
-wrap("request", function(pk) return type(pk[1]) == "table" and (tostring(pk[1].Method) .. " " .. tostring(pk[1].Url)) or "?" end)
-wrap("http_request", function(pk) return type(pk[1]) == "table" and (tostring(pk[1].Method) .. " " .. tostring(pk[1].Url)) or "?" end)
+local function reqDesc(pk)
+	local r = pk[1]
+	if type(r) ~= "table" then return "?" end
+	local hn = {}
+	if type(r.Headers) == "table" then for k in pairs(r.Headers) do hn[#hn + 1] = tostring(k) end end -- header NAMES only (values can hold tokens)
+	table.sort(hn)
+	return ("%s %s headers={%s} body=%s"):format(tostring(r.Method), tostring(r.Url), table.concat(hn, ","), tostring(r.Body or ""):sub(1, 600))
+end
+wrap("request", reqDesc)
+wrap("http_request", reqDesc)
 wrap("writefile", function(pk) return tostring(pk[1]) .. " (" .. #tostring(pk[2] or "") .. " bytes): " .. tostring(pk[2] or ""):sub(1, 300) end)
 wrap("readfile", function(pk) return tostring(pk[1]) end)
 wrap("setclipboard", function(pk) return tostring(pk[1]):sub(1, 200) end)
@@ -273,6 +285,98 @@ do
 	end
 end
 
+-- WORLD CONTEXT (v3): where the actor stands, which way it faces, what is closest -------------------------------------------------
+local interest, interestAt = {}, -99
+local function anyPos(d)
+	if d:IsA("Model") then local ok, cf = pcall(d.GetPivot, d); return ok and cf.Position or nil end
+	if d:IsA("BasePart") then return d.Position end
+end
+-- distance from `from` to the nearest SURFACE of an object (what a punch / pickup range really measures), not to its centre
+local function surfaceDist(d, from)
+	local best
+	local list = d:IsA("BasePart") and { d } or {}
+	for _, x in ipairs(d:GetDescendants()) do if x:IsA("BasePart") then list[#list + 1] = x end end
+	for _, p in ipairs(list) do
+		local rel = p.CFrame:PointToObjectSpace(from)
+		local h = p.Size / 2
+		local c = Vector3.new(math.clamp(rel.X, -h.X, h.X), math.clamp(rel.Y, -h.Y, h.Y), math.clamp(rel.Z, -h.Z, h.Z))
+		local dd = (p.CFrame:PointToWorldSpace(c) - from).Magnitude
+		if not best or dd < best then best = dd end
+	end
+	return best
+end
+local function rescan()
+	interestAt = os.clock()
+	local list = {}
+	local function add(d, kind)
+		local p = anyPos(d)
+		if p then list[#list + 1] = { inst = d, kind = kind, pos = p } end
+	end
+	for _, d in ipairs(CS:GetTagged("Cash Register")) do add(d, "register") end
+	local robs = workspace:FindFirstChild("Robberies")
+	if robs then
+		for _, d in ipairs(robs:GetDescendants()) do
+			local n = d.Name
+			if n == "Destroyable Door" or n == "VaultDoor" or n == "SafeKeypad" or n == "ElectricalBox" or n == "Gold" or n == "Money" then
+				if not (n == "Gold" or n == "Money") then add(d, n) end
+			end
+		end
+	end
+	for _, d in ipairs(CS:GetTagged("Money Collect Interactable")) do if d:GetAttribute("Enabled") == true then add(d, "moneyPile") end end
+	for _, d in ipairs(CS:GetTagged("Item Collect Interactable")) do if d:GetAttribute("Enabled") == true then add(d, "itemPile") end end
+	local dr = workspace:FindFirstChild("Drops")
+	if dr then for _, d in ipairs(dr:GetChildren()) do add(d, "drop") end end
+	local sp = workspace:FindFirstChild("Spawned")
+	local dl = sp and sp:FindFirstChild("Dealer")
+	if dl then for _, d in ipairs(dl:GetDescendants()) do if d:IsA("BasePart") and d:GetAttribute("ItemStore") == "Dealer" and d.Position.Y > -3 then add(d, "dealer") end end end
+	local veh = workspace:FindFirstChild("Vehicles")
+	local mine = veh and veh:FindFirstChild(lp.Name)
+	local seat = mine and mine:FindFirstChild("DriveSeat", true)
+	if seat then add(seat, "myCarSeat") end
+	interest = list
+end
+local function stateOf(d)
+	local t = {}
+	for _, k in ipairs({ "Health", "Opened", "TimedOut", "Enabled", "Destroyed", "Disabled" }) do
+		local v = d:GetAttribute(k)
+		if v ~= nil then t[#t + 1] = k .. "=" .. tostring(v) end
+	end
+	return table.concat(t, ",")
+end
+local function nearest(h, n)
+	if os.clock() - interestAt > 3 then pcall(rescan) end
+	local res = {}
+	local pos = h.Position
+	for _, it in ipairs(interest) do
+		if it.inst.Parent then
+			local p = anyPos(it.inst) or it.pos
+			res[#res + 1] = { it = it, d = (p - pos).Magnitude, p = p }
+		end
+	end
+	table.sort(res, function(a, b) return a.d < b.d end)
+	local out2 = {}
+	local look = h.CFrame.LookVector
+	for i = 1, math.min(n, #res) do
+		local r = res[i]
+		local flat = Vector3.new(r.p.X - pos.X, 0, r.p.Z - pos.Z)
+		local dot = flat.Magnitude > 0.1 and (Vector3.new(look.X, 0, look.Z).Unit):Dot(flat.Unit) or 0
+		local surf = (r.it.kind ~= "moneyPile" and r.it.kind ~= "itemPile" and r.it.kind ~= "drop") and surfaceDist(r.it.inst, pos) or nil
+		out2[#out2 + 1] = ("%s '%s' d=%.1f%s dot=%.2f dy=%.1f %s"):format(r.it.kind, r.it.inst.Name, r.d, surf and (" surf=%.1f"):format(surf) or "", dot, r.p.Y - pos.Y, stateOf(r.it.inst))
+	end
+	return out2, res
+end
+local function ctx()
+	local h = hrp()
+	if not h then return "me=?" end
+	local look = h.CFrame.LookVector
+	local near = nearest(h, 3)
+	local c = lp.Character
+	local hum = c and c:FindFirstChildOfClass("Humanoid")
+	local tool = c and c:FindFirstChildOfClass("Tool")
+	return ("me=%s look=(%.2f,%.2f) v=%.0f %s tool=%s | %s"):format(v3(h.Position), look.X, look.Z, h.AssemblyLinearVelocity.Magnitude,
+		hum and hum:GetState().Name or "?", tool and tool.Name or "-", #near > 0 and table.concat(near, " ; ") or "nothing near")
+end
+
 -- pending queue -> log (remotes throttled per remote+side when spamming; EXEC remotes never throttled)
 local rate = {}
 local function allowed(key)
@@ -292,7 +396,7 @@ task.spawn(function()
 			if q[2] == "fn" then
 				log(("FN %s %s"):format(q[1], q[6] or ""))
 			elseif q[1] == "HTTP" then
-				log(("HTTP %s %s"):format(q[2], tostring(q[3][1])))
+				log(("HTTP %s %s%s"):format(q[2], tostring(q[3][1]), q[3][2] ~= nil and (" body=" .. tostring(q[3][2]):sub(1, 600)) or ""))
 			else
 				local target = full(q[1])
 				local key = q[4] .. " " .. target
@@ -302,6 +406,8 @@ task.spawn(function()
 					local line = ("REMOTE %s %s %s (%s)"):format(q[4], q[2], target, args)
 					if q[5] then line = line .. " -> " .. fmtArgs(q[5]) end
 					if q.direct then line = line .. "  [direct call]" end
+					local okc, cx = pcall(ctx)
+					if okc then line = line .. "  @ " .. cx end
 					log(line)
 				end
 			end
@@ -458,8 +564,7 @@ local function opened(i)
 	if n:find("bank") then doneRob.bank = true elseif n:find("jewel") then doneRob.jeweler = true elseif n:find("club") then doneRob.club = true end
 	if doneRob.bank and doneRob.jeweler and doneRob.club and not stopping then
 		stopping = true
-		log("all three robbed: stopping in 45 s")
-		task.delay(45, function() finish("bank + jeweler + club all robbed") end)
+		log("all three robbed (v3: still recording, press End when you are done)")
 	end
 end
 local watched = {}
@@ -657,6 +762,64 @@ conn(UIS.InputBegan:Connect(function(i, gp)
 	end
 end))
 
+-- NEAR / HEADING / ANIM trackers (v3) ----------------------------------------------------------------------------------------------
+do
+	local lastNear, lastPos, lastLook = -99, nil, nil
+	local lastHead = -99
+	conn(RunService.Heartbeat:Connect(function()
+		if not active then return end
+		local now = os.clock()
+		local h = hrp()
+		if not h then return end
+		if now - lastNear >= 0.5 then
+			local look = h.CFrame.LookVector
+			local moved = not lastPos or (h.Position - lastPos).Magnitude > 1
+			local turned = not lastLook or look:Dot(lastLook) < 0.97
+			local near, all = nearest(h, 3)
+			local close = all[1] and all[1].d < 45
+			if (moved or turned) and close or now - lastNear >= 3 then
+				lastNear, lastPos, lastLook = now, h.Position, look
+				log("NEAR " .. ctx())
+			else
+				lastNear = now
+			end
+		end
+		if now - lastHead >= 1 then
+			lastHead = now
+			local v = h.AssemblyLinearVelocity
+			local flatV = Vector3.new(v.X, 0, v.Z)
+			if flatV.Magnitude > 4 then
+				local _, all = nearest(h, 1)
+				local best, bs
+				for i = 1, math.min(#all, 40) do
+					local r = all[i]
+					local dir = Vector3.new(r.p.X - h.Position.X, 0, r.p.Z - h.Position.Z)
+					if dir.Magnitude > 3 and r.d < 400 then
+						local a = flatV.Unit:Dot(dir.Unit)
+						if a > 0.96 and (not bs or r.d < bs) then best, bs = r, r.d end
+					end
+				end
+				if best then log(("HEADING toward %s '%s' d=%.0f speed=%.0f"):format(best.it.kind, best.it.inst.Name, best.d, flatV.Magnitude)) end
+			end
+		end
+	end))
+	-- animations (the punch swing shows up here with its id); idle / walk noise is skipped
+	local NOISE = { "idle", "walk", "run", "jump", "fall", "climb", "swim", "sit", "land", "toolnone", "pose", "freefall" }
+	local function hookAnim(c)
+		local hum = c:WaitForChild("Humanoid", 10)
+		local an = hum and (hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 10))
+		if not an then return end
+		conn(an.AnimationPlayed:Connect(function(t)
+			if not active then return end
+			local n = (t.Name or ""):lower()
+			for _, w in ipairs(NOISE) do if n:find(w, 1, true) then return end end
+			log(("ANIM %s id=%s len=%.2f prio=%s @ %s"):format(t.Name, tostring(t.Animation and t.Animation.AnimationId), t.Length, tostring(t.Priority), select(2, pcall(ctx))))
+		end))
+	end
+	if lp.Character then task.spawn(hookAnim, lp.Character) end
+	conn(lp.CharacterAdded:Connect(function(c) task.spawn(hookAnim, c) end))
+end
+
 -- FINISH ----------------------------------------------------------------------------------------------------------------------------
 local function summary(why)
 	local L = { "SCRIPT SPY SUMMARY  (" .. tostring(why) .. ", " .. ("%.0f"):format(os.clock() - T0) .. " s, " .. #out .. " log lines)", "" }
@@ -680,8 +843,19 @@ local function summary(why)
 	L[#L + 1] = ("== SOURCES saved: %d (workspace/%s/src_N.lua)"):format(S.sources, DIR)
 	return table.concat(L, "\n")
 end
+local flushed = 0
+local function flushLog()
+	if flushed >= #out then return end
+	local chunk = table.concat(out, "\n", flushed + 1, #out) .. "\n"
+	if _appendfile then
+		pcall(_appendfile, DIR .. "/log.txt", chunk)
+	else
+		pcall(_writefile, DIR .. "/log.txt", table.concat(out, "\n"))
+	end
+	flushed = #out
+end
 local function save(why)
-	pcall(_writefile, DIR .. "/log.txt", table.concat(out, "\n"))
+	flushLog()
 	local s = summary(why)
 	pcall(_writefile, DIR .. "/summary.txt", s)
 	return s
@@ -697,6 +871,7 @@ function finish(why)
 end
 env.ScriptSpy = { Finish = finish }
 -- saved every 10 s too, so a crash or a kick does not lose the run
+pcall(_writefile, DIR .. "/log.txt", "")
 task.spawn(function() while active do task.wait(10); if active then save("running") end end end)
 
 -- YOUR inputs too: pressing something by hand (detonating a bomb, a hotbar key, E on a pile) shows up next to the remote it fires
@@ -712,6 +887,6 @@ conn(UIS.InputBegan:Connect(function(i, gp)
 	if i.KeyCode == Enum.KeyCode.End then finish("End pressed")
 	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed") end
 end))
-task.delay(1800, function() finish("30 minute limit") end)
-print("[spy] recording everything. Now run the other script. Stops after bank + jeweler + club (+45 s), or press End / ;")
+task.delay(7200, function() finish("2 hour limit") end)
+print("[spy] v3 recording everything (positions, facing, nearest targets, requests, animations). Leave it on; press End or ; to finish.")
 log("recording started")
