@@ -1495,9 +1495,14 @@ local function throwBomb(at, label)
 		task.wait(0.06); fire("aim", -0.273)
 		local t = os.clock()
 		local gone = false
+		local thr = path("Objects", "Throwables")
+		local thBefore = thr and #thr:GetChildren() or 0
 		while os.clock() - t < 1.6 do
 			-- accepted = the server took the tool out of your hand (recorded: "unequipped" 20 ms after the throw) or a bomb left the stack
+			-- or a new charge appeared in Objects.Throwables (the inventory count does not always move: a thrown bomb went unnoticed and every
+			-- later throw was answered "You cannot throw more of this item")
 			if bombCount() < c0 or (tool.Parent ~= c and heldBomb() == nil) then gone = true; break end
+			if thr and #thr:GetChildren() > thBefore then flog(label .. ": a new charge appeared in Throwables: counting the throw as taken"); gone = true; break end
 			task.wait(0.05)
 		end
 		if gone then
@@ -1513,6 +1518,15 @@ local function throwBomb(at, label)
 		end
 		throwHideUntil = 0
 		flog(label .. ": the server did not take the throw: " .. bombReport())
+		for _, tx in ipairs(Farm.LastToasts or {}) do
+			if tx:lower():find("cannot throw more") then
+				-- an earlier charge of yours is still lying out there (thrown by hand, or one that went unnoticed): blow it, then throw again
+				flog(label .. ": 'cannot throw more of this item': detonating the charge that is still out, then throwing again")
+				fire("detonate"); task.wait(0.3); fire("detonate")
+				task.wait(2)
+				break
+			end
+		end
 		flog(("%s: target %.0f,%.0f,%.0f; server pushed meanwhile: %s"):format(label, at.X, at.Y, at.Z, incomingSince(Farm.ThrowAt or 0)))
 		flog(("%s: on screen meanwhile: %s | my attrs: %s"):format(label, #(Farm.LastToasts or {}) > 0 and table.concat(Farm.LastToasts, " / ") or "nothing", (function()
 			local a = {}
