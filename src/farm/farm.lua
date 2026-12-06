@@ -170,6 +170,7 @@ local function encodeArg(v)
 	return nil
 end
 function Farm.Tap(r, ...)
+	if not selfFire and R.hit and r.Name == R.hit then Farm.HitCount = (Farm.HitCount or 0) + 1 end -- the game's own punch call (an F press that landed as a swing)
 	if selfFire or Loot.Busy then return end -- our own calls and the quick loot's teach nothing
 	local n = select("#", ...)
 	if not Farm.Running and n <= 4 then
@@ -2116,25 +2117,39 @@ end
 -- standing spots on the FLOOR around a register (it sits on a counter: the generic spot finder found nothing and put the character INSIDE
 -- it, 0.3 st away, where no punch can land). Same idea as the old working farm: rings of 2.4-6 st, a ray down from above the counter, keep
 -- points whose floor is at the level we came in on, nearest first, at most 3 from clearly different directions. Returns FEET positions.
-local function registerSpots(pos, floorY)
+local function registerSpots(pos, floorY, reg)
 	local rp = RaycastParams.new()
 	rp.FilterType = Enum.RaycastFilterType.Exclude
 	local ex = {}
 	if char() then ex[#ex + 1] = char() end
 	if workspace:FindFirstChild("Vehicles") then ex[#ex + 1] = workspace.Vehicles end
+	-- the invisible shop zone inside the register model must not count as "the register" or block the line of sight
+	if reg then for _, d in ipairs(reg:GetDescendants()) do if d:IsA("BasePart") and d:GetAttribute("ItemStore") ~= nil then ex[#ex + 1] = d end end end
 	rp.FilterDescendantsInstances = ex
 	local cand = {}
-	for _, r in ipairs({ 2.4, 3.2, 4.0, 5.0, 6.0 }) do
+	local los, nolos = 0, 0
+	for _, r in ipairs({ 2.2, 2.6, 3.0, 3.6, 4.5 }) do
 		for k = 0, 15 do
 			local a = k * math.pi / 8
 			local x, z = pos.X + math.cos(a) * r, pos.Z + math.sin(a) * r
 			local res = workspace:Raycast(Vector3.new(x, pos.Y + 3, z), Vector3.new(0, -14, 0), rp)
 			if res and res.Normal.Y > 0.7 and math.abs(res.Position.Y - floorY) < 2.2 then
-				cand[#cand + 1] = { p = res.Position, r = r, a = a }
+				local ok = true
+				if reg then
+					-- the recorded punch was thrown from the FLOOR at 2.4 st with a clear line to the register (root part ~0.5 st under its centre).
+					-- A spot with the counter between you and it (the customer side) or inside it hits nothing: only spots that SEE it count.
+					local hp = res.Position + Vector3.new(0, 3, 0)
+					local dir = pos - hp
+					local hit2 = workspace:Raycast(hp, dir.Unit * (dir.Magnitude + 1.5), rp)
+					ok = hit2 ~= nil and hit2.Instance:IsDescendantOf(reg)
+					if ok then los = los + 1 else nolos = nolos + 1 end
+				end
+				if ok then cand[#cand + 1] = { p = res.Position, r = r, a = a } end
 			end
 		end
 	end
 	table.sort(cand, function(u, v) if u.r ~= v.r then return u.r < v.r end return u.a < v.a end)
+	if reg then flog(("Register: %d floor spot(s) with a clear line to it, %d blocked"):format(los, nolos)) end
 	local out, used = {}, {}
 	for _, c in ipairs(cand) do
 		local ok = true
@@ -2165,7 +2180,7 @@ local function robRegister(entry)
 	local landed = false
 	local camWas
 	-- up to three floor spots on different sides: the game needs a clear swing at it
-	local spots = registerSpots(pos, carAt.Y)
+	local spots = registerSpots(pos, carAt.Y, r)
 	flog(("Register: %d floor spot(s) around it (floor y %.1f, register y %.1f)"):format(#spots, carAt.Y, pos.Y))
 	if #spots == 0 then spots = { part and standNear(part, 3.2, r) or (pos - Vector3.new(0, 3, 0)) } end
 	-- THE DOORS WERE PUNCHED FROM 1.5 st OF THEIR SURFACE; the register is on a counter, so stand ON the counter top that close to its
@@ -2177,6 +2192,7 @@ local function robRegister(entry)
 			if d:IsA("BasePart") and d:GetAttribute("ItemStore") == nil then bottom = math.min(bottom, d.Position.Y - d.Size.Y / 2) end
 		end
 		if bottom > 1e8 then bottom = pos.Y - 1 end
+		for _, f in ipairs(spots) do targets[#targets + 1] = { feet = f, face = pos, tag = "floor" } end
 		for _, f in ipairs(spots) do
 			local pt = nearestOn(r, Vector3.new(f.X, pos.Y, f.Z))
 			if pt then
@@ -2186,7 +2202,6 @@ local function robRegister(entry)
 					targets[#targets + 1] = { feet = Vector3.new(pt.X, bottom + 1.0 - 3, pt.Z) + flat.Unit * 1.5, face = pt, tag = "counter" }
 			end
 		end
-		for _, f in ipairs(spots) do targets[#targets + 1] = { feet = f, face = pos, tag = "floor" } end
 	end
 	for i, tg in ipairs(targets) do
 		check()
@@ -2213,13 +2228,14 @@ local function robRegister(entry)
 			local _, sg = nearestOn(r, mp and mp.Position or tg.feet)
 			flog(("Register: %s spot, %.1f st from its surface"):format(tg.tag, sg or -1))
 		end
+		local hits0 = Farm.HitCount or 0
 		for n = 1, 12 do -- the door needed 7-15 F-key punches
 			check()
 			punchKey()
 			task.wait(0.5)
 			if (r:GetAttribute("Health") or h0 or 0) < (h0 or 1e9) or r:GetAttribute("TimedOut") == true then landed = true; break end
 		end
-		flog(("Register: side %d -> Health %s (was %s), landed=%s, method %s"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed), METHOD_NAMES[punchIdx]))
+		flog(("Register: side %d -> Health %s (was %s), landed=%s, method %s, game hit calls seen: %d"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed), METHOD_NAMES[punchIdx], (Farm.HitCount or 0) - hits0))
 		if landed then break end
 		punchNext()
 	end
