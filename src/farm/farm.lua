@@ -1786,7 +1786,10 @@ end
 local function nearestOn(door, from)
 	local best, bd
 	local list = door:IsA("BasePart") and { door } or {}
-	for _, d in ipairs(door:GetDescendants()) do if d:IsA("BasePart") then list[#list + 1] = d end end
+	for _, d in ipairs(door:GetDescendants()) do
+		-- the register model also holds "<name> Shop" (ItemStore = Fuel Station, the E prompt): an interaction zone, not the register body
+		if d:IsA("BasePart") and d:GetAttribute("ItemStore") == nil then list[#list + 1] = d end
+	end
 	for _, p in ipairs(list) do
 		local rel = p.CFrame:PointToObjectSpace(from)
 		local h = p.Size / 2
@@ -2062,6 +2065,7 @@ local function robRegister(entry)
 	end)()))
 	local h0 = r:GetAttribute("Health")
 	local landed = false
+	local camWas
 	-- up to three floor spots on different sides: the game needs a clear swing at it
 	local spots = registerSpots(pos, carAt.Y)
 	flog(("Register: %d floor spot(s) around it (floor y %.1f, register y %.1f)"):format(#spots, carAt.Y, pos.Y))
@@ -2071,15 +2075,17 @@ local function robRegister(entry)
 	local targets = {}
 	do
 		local bottom = 1e9
-		for _, d in ipairs(r:GetDescendants()) do if d:IsA("BasePart") then bottom = math.min(bottom, d.Position.Y - d.Size.Y / 2) end end
-		if part then bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2) end
+		for _, d in ipairs(r:GetDescendants()) do
+			if d:IsA("BasePart") and d:GetAttribute("ItemStore") == nil then bottom = math.min(bottom, d.Position.Y - d.Size.Y / 2) end
+		end
 		if bottom > 1e8 then bottom = pos.Y - 1 end
 		for _, f in ipairs(spots) do
 			local pt = nearestOn(r, Vector3.new(f.X, pos.Y, f.Z))
 			if pt then
 				local flat = Vector3.new(f.X - pt.X, 0, f.Z - pt.Z)
 				if flat.Magnitude < 0.1 then flat = Vector3.new(0, 0, 1) end
-				targets[#targets + 1] = { feet = Vector3.new(pt.X, bottom + 0.15, pt.Z) + flat.Unit * 1.5, face = pt, tag = "counter" }
+				-- the punch comes from the torso, so the ROOT PART sits at the register's own height (feet below the counter top, the body is pinned there)
+					targets[#targets + 1] = { feet = Vector3.new(pt.X, bottom + 1.0 - 3, pt.Z) + flat.Unit * 1.5, face = pt, tag = "counter" }
 			end
 		end
 		for _, f in ipairs(spots) do targets[#targets + 1] = { feet = f, face = pos, tag = "floor" } end
@@ -2094,6 +2100,14 @@ local function robRegister(entry)
 			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
 		end
 		flog(("Register: side %d, %.1f st from it (flat %.1f), Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, mp and Vector3.new(mp.Position.X - pos.X, 0, mp.Position.Z - pos.Z).Magnitude or -1, tostring(r:GetAttribute("Health"))))
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			if cam and mp then
+				camWas = camWas or cam.CameraType
+				cam.CameraType = Enum.CameraType.Scriptable
+				cam.CFrame = CFrame.lookAt(mp.Position + Vector3.new(0, 1.5, 0), tg.face)
+			end
+		end)
 		do
 			local _, sg = nearestOn(r, mp and mp.Position or tg.feet)
 			flog(("Register: %s spot, %.1f st from its surface"):format(tg.tag, sg or -1))
@@ -2122,6 +2136,7 @@ local function robRegister(entry)
 	else
 		flog("Register: the punches do not hurt it (closed?), moving on")
 	end
+	pcall(function() if camWas and workspace.CurrentCamera then workspace.CurrentCamera.CameraType = Enum.CameraType.Custom end end)
 	coolMark(registerKey(r)) -- tried once: not again this server for 10 min whatever happened
 	task.wait(0.6)
 	lootDrops(broke and 5 or 1)
