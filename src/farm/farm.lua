@@ -28,7 +28,7 @@ local Farm = {
 	-- body where the car landed and the club bomb flew from the roof. Root is 3 st above the feet, so 4.5 = root 1.5 under the floor.
 	-- 7 st: root ~4 under the floor, the head does not show (v1.9.24). Collecting runs from under the floor beneath the piles, so the bank doors never
 	-- have to be broken; the bomb throw / punches come up first. History: deeper (24 st) and 4.5 st were followed by the server keeping the body at the car.
-	Hide = true, HideWalk = 7, HideLoot = 7, HideThrow = 4.5, -- the bomb is thrown with the head just showing (like the other script); a rejected throw comes up -- body kept under the floor while walking / collecting (studs below where the route puts you)
+	Hide = true, HideWalk = 7, HideLoot = 7, HideThrow = 0, -- 0 = the bomb is thrown from the surface. At 4.5 the charge went off at the car roof (16:15): the server only registers a body that stands above ground for ~1.5 s -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, MaxClimb = 800, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
@@ -471,7 +471,7 @@ local keypadHide, keypadHideOff = false, false -- typing the safe code from unde
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
 local function hideOffset()
 	if hideSuspend then return 0 end
-	if Farm.Hide and throwHideUntil > os.clock() then return Farm.HideThrow end
+	if Farm.Hide and Farm.HideThrow > 0 and throwHideUntil > os.clock() then return Farm.HideThrow end
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
@@ -1434,6 +1434,9 @@ local function throwBomb(at, label)
 	for attempt = 1, 5 do
 		check()
 		throwHideUntil = attempt == 1 and os.clock() + 8 or 0 -- first try from low in the floor, a rejected throw comes up
+		-- came up from under the floor: the server has to see the body up here before it launches anything from it (the throws that worked after
+		-- a hidden walk all had >= 1.5 s up; the ones with less went off at the car, 50+ st from the safe)
+		if Farm.Hide and attempt == 1 then task.wait(1.0) end
 		local tool = holdBomb()
 		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
 		-- face the target first: the body keeps looking along the last walked route step otherwise, and the bomb leaves the hand
