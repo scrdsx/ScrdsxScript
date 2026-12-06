@@ -1863,8 +1863,9 @@ local VIM = game:GetService("VirtualInputManager")
 -- Which input lands a punch is not certain: the plain hit remote was what punched in the recorded runs (5-7 punches opened a door when the
 -- player stood close enough), the F key / a click go through the game's own swing. Remote first; punchNext() moves on to the next
 -- method when a batch of punches changed nothing (the callers decide that from the door / register state).
+local swingFlip = false
 local punchIdx = 2 -- F key first: it opened both bank doors in the last runs, the bare hit remote changed nothing in 8 punches
-local METHOD_NAMES = { "hit remote", "F key", "mouse click", "mouse1click", "E key" }
+local METHOD_NAMES = { "hit remote", "F key", "mouse click", "mouse1click", "E key", "swing + hit remote" }
 local function punchNext()
 	punchIdx = punchIdx % #METHOD_NAMES + 1
 	flog("punch method -> " .. METHOD_NAMES[punchIdx])
@@ -1879,6 +1880,22 @@ local function punchKey()
 			local cam = workspace.CurrentCamera
 			local v = cam and cam.ViewportSize or Vector2.new(1280, 720)
 			VIM:SendMouseButtonEvent(v.X * 0.3, v.Y * 0.45, 0, true, game, 0); task.wait(0.06); VIM:SendMouseButtonEvent(v.X * 0.3, v.Y * 0.45, 0, false, game, 0)
+		elseif punchIdx == 6 then
+			-- what the game's own F handler does, from the recording: the punch swing animation (Action priority, two of them alternating),
+			-- then ~0.02 s later the empty hit call. The F key itself produced NO hit call at the registers (0 seen in 12 presses) and a bare
+			-- hit call is ignored, so the swing is played here and the call follows it.
+			local hmn = hum()
+			local an = hmn and hmn:FindFirstChildOfClass("Animator")
+			if not an then error("no Animator") end
+			swingFlip = not swingFlip
+			local a = Instance.new("Animation")
+			a.AnimationId = swingFlip and "rbxassetid://9170506446" or "rbxassetid://9170509170"
+			local tr = an:LoadAnimation(a)
+			tr.Priority = Enum.AnimationPriority.Action
+			tr:Play()
+			task.wait(0.03)
+			fire("hit")
+			task.delay(0.6, function() pcall(function() tr:Stop(); tr:Destroy(); a:Destroy() end) end)
 		elseif punchIdx == 4 then
 			if mouse1click then mouse1click() else error("no mouse1click") end
 		else
@@ -2196,6 +2213,7 @@ local function robRegister(entry)
 	end)()))
 	local h0 = r:GetAttribute("Health")
 	local landed = false
+	punchIdx = 6 -- swing animation + hit call first (see punchKey)
 	local camWas
 	-- up to three floor spots on different sides: the game needs a clear swing at it
 	local spots = registerSpots(pos, carAt.Y, r)
