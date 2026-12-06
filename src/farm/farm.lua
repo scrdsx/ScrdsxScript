@@ -94,7 +94,7 @@ local function remote(key)
 	local c = rcache[key]
 	if c and c.Parent and c.Name == name then return c end
 	for _, d in ipairs(RS:GetDescendants()) do
-		if d.Name == name and d:IsA("RemoteEvent") then rcache[key] = d; return d end
+		if d.Name == name and (d:IsA("RemoteEvent") or d:IsA("UnreliableRemoteEvent")) then rcache[key] = d; return d end
 	end
 	return nil
 end
@@ -1087,23 +1087,15 @@ local ROUTE = {
 	},
 	-- bank: the car lands on the roof, you walk down the side and in through the back corridor (recorded 2026-12-06, big run)
 	bankCar = V(-1206.2, 57.3, 3122.2),
-	bankIn = {
-		{ V(-1210.5, 60.5, 3122.2) }, { V(-1198.3, 60.6, 3177.1) }, { V(-1196.0, 53.6, 3179.1) }, { V(-1186.3, 26.4, 3187.6) }, { V(-1181.2, 20.4, 3188.5) },
-		{ V(-1169.5, 5.5, 3190.5) }, { V(-1168.7, 7.7, 3176.9) }, { V(-1170.0, 7.8, 3116.6) }, { V(-1198.3, 7.7, 3115.6) }, { V(-1199.8, 7.6, 3117.3) },
-		{ V(-1199.0, 7.8, 3161.7) }, { V(-1200.8, 7.8, 3163.0) }, { V(-1243.0, 7.7, 3165.4) }, { V(-1243.1, 7.7, 3143.3) },
-	},
+	-- straight from the roof to the bomb spot (the walk goes through walls); the recorded way round the outside is not needed
+	bankIn = { { V(-1243.1, 7.7, 3143.3) } },
 	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3165.4),
 	-- loot stops (each picks up everything within 10 st), the two punch spots, and what is looted after each door
 	bankVaultLoot = { V(-1243.6, 7.8, 3136.8), V(-1244.0, 7.7, 3130.4), V(-1247.3, 7.7, 3125.0), V(-1250.0, 7.7, 3120.7) },
 	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
 	bankDoor1Back = V(-1241.3, 7.7, 3123.5),
 	bankDoor2 = V(-1246.9, 7.6, 3114.2), bankDoor2Loot = { V(-1246.4, 9.0, 3111.2), V(-1246.5, 7.7, 3102.9), V(-1245.9, 7.7, 3099.4), V(-1235.0, 7.6, 3100.6) },
-	bankOut = {
-		{ V(-1246.9, 7.6, 3099.8) }, { V(-1247.6, 7.7, 3120.4) }, { V(-1252.6, 7.7, 3128.1) }, { V(-1250.5, 7.7, 3129.9) }, { V(-1244.3, 7.7, 3134.1) },
-		{ V(-1241.9, 7.7, 3135.8) }, { V(-1243.3, 7.8, 3164.7) }, { V(-1199.1, 7.8, 3162.9) }, { V(-1199.8, 7.7, 3116.0) }, { V(-1170.4, 7.8, 3115.6) },
-		{ V(-1168.7, 7.7, 3176.8) }, { V(-1169.3, 5.3, 3190.5) }, { V(-1174.4, 11.8, 3189.7) }, { V(-1187.7, 30.8, 3186.4) }, { V(-1198.1, 60.0, 3177.3) },
-		{ V(-1210.6, 59.7, 3122.5) },
-	},
+	bankOut = { { V(-1210.6, 59.7, 3122.5) } },
 }
 
 local function robSafe(name, label)
@@ -1252,14 +1244,19 @@ JOBS.bank = { name = "Bank · vault", run = function()
 		if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and not waitLoot(bank, 6) then errMsg = "the vault did not open (cooldown?)" end
 	end
 	if not errMsg then
-		waitLoot(bank, 6)
-		lootNear(bank, "Bank", 30)
-		local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
-		if open1 then lootNear(bank, "Bank door 1", 25) end
-		walk(ROUTE.bankDoor1Back - Vector3.new(0, 3, 0))
-		local open2 = punchDoor(bank, ROUTE.bankDoor2, "Bank door 2")
-		if open2 then lootNear(bank, "Bank door 2", 30) end
-		if not (open1 and open2) then notify("Bank: a door would not break, its room was skipped", "warn") end
+		waitLoot(bank, 8)
+		lootNear(bank, "Bank", 70) -- every pile is enabled when the vault opens; the walk goes through walls and doors
+		-- last resort for piles the server refused (a room behind a shut door): break the nearest door once, then loot again
+		local tries = 0
+		while anyEnabled(bank) and tries < 2 do
+			tries = tries + 1
+			local rest
+			for _, p in ipairs(piles(bank)) do if p:GetAttribute("Enabled") == true then rest = p; break end end
+			if not rest then break end
+			local open = punchDoor(bank, rest.Position, "Bank door")
+			lootNear(bank, "Bank", 25)
+			if not open then break end
+		end
 	end
 	route(ROUTE.bankOut, "Bank: back to the car")
 	enterCar()
