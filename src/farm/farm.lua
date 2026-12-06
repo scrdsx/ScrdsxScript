@@ -621,32 +621,35 @@ local function money()
 	return d and rawget(d, "money") or nil
 end
 -- gold bars you carry (inventory entry { name = "Gold", count = n }); they sell at a dealer for 1200 each
-local function goldCount()
-	local n = 0
-	pcall(function()
-		local d = playerData()
-		if d and type(rawget(d, "inventory")) == "table" then n = bombsIn(rawget(d, "inventory"), 1, {}, "gold") end
-	end)
-	pcall(function()
-		local pd = require(lp.PlayerScripts.Code.producer).producer:getState().playerData
-		if pd and pd.inventory then n = math.max(n, bombsIn(pd.inventory, 1, {}, "gold")) end
-	end)
-	return n
+-- bombs you really carry: inventory entries named "Bomb" (no count field = 1), or bomb tools. The old version also counted
+-- any number stored under a "bomb" key anywhere in the data (stats, shop info) and read 4-5 bombs that did not exist.
+local function invOf()
+	local d = playerData()
+	local inv = d and rawget(d, "inventory")
+	if type(inv) == "table" then return inv end
+	local ok, pd = pcall(function() return require(lp.PlayerScripts.Code.producer).producer:getState().playerData end)
+	if ok and type(pd) == "table" and type(pd.inventory) == "table" then return pd.inventory end
+	return nil
 end
-local function bombCount()
+local function countItem(want)
+	local inv = invOf()
 	local n = 0
-	pcall(function()
-		local d = playerData()
-		if not d then return end
-		for k, v in pairs(d) do
-			if type(k) == "string" and k:lower() == "bomb" and type(v) == "number" then n = math.max(n, v)
-			elseif type(v) == "table" then n = math.max(n, bombsIn(v, 1, {})) end
+	if inv then
+		for _, list in pairs(inv) do
+			if type(list) == "table" then
+				for _, e in pairs(list) do
+					if type(e) == "table" and type(rawget(e, "name")) == "string" and rawget(e, "name"):lower() == want then
+						n = n + (tonumber(rawget(e, "count")) or 1)
+					end
+				end
+			end
 		end
-	end)
-	pcall(function()
-		local pd = require(lp.PlayerScripts.Code.producer).producer:getState().playerData
-		n = math.max(n, bombsIn(pd, 1, {}))
-	end)
+	end
+	return n, inv ~= nil
+end
+local function goldCount() return (countItem("gold")) end
+local function bombCount()
+	local n = countItem("bomb")
 	local tools = 0
 	for _, t in ipairs(bombTools()) do
 		local c = t:GetAttribute("Amount") or t:GetAttribute("Quantity") or t:GetAttribute("Count") or 1
@@ -698,7 +701,8 @@ local function waitHeld(secs)
 end
 -- what the game thinks you carry, for the log when equipping fails
 local function bombReport()
-	local parts = { ("count=%d team=%s"):format(bombCount(), tostring(lp.Team)) }
+	local _, readable = countItem("bomb")
+	local parts = { ("count=%d team=%s inventory=%s"):format(bombCount(), tostring(lp.Team), readable and "read" or "NOT readable") }
 	pcall(function()
 		local d = playerData()
 		local inv = d and rawget(d, "inventory")
@@ -803,6 +807,9 @@ keypadReport = function(pad, safe)
 	end
 	attrs(pad, "pad"); attrs(pad.Parent, "keypad"); attrs(safe, "safe"); attrs(safe:FindFirstChild("Door"), "door")
 	attrs(path("Robberies", "JewelleryStore"), "store")
+	attrs(path("Robberies", "JewelleryStore", "ElectricalBox"), "box")
+	local alarms = path("Robberies", "JewelleryStore", "Alarms")
+	if alarms then for _, a in ipairs(alarms:GetChildren()) do attrs(a, a.Name) end end
 	local near = {}
 	for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do
 		local r = pl ~= lp and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
@@ -826,7 +833,12 @@ local function useKeypad(pad, safe, label)
 		local t = os.clock()
 		while not grants[model] and os.clock() - t < 4 do check(); task.wait(0.05) end
 		flog(("%s: keypad %s after %.1f s"):format(label, grants[model] and "granted" or "NOT granted", os.clock() - t))
-		if not grants[model] then flog(label .. ": " .. keypadReport(pad, safe)) end
+		if not grants[model] then
+			flog(label .. ": " .. keypadReport(pad, safe))
+			-- the server ignores the keypad: that safe is on cooldown (or someone else owns the robbery); a second try never worked
+			interact(pad, "keypad", "cancel")
+			return false
+		end
 		task.wait(0.5)
 		say(label .. ": entering the code")
 		fire("submit")
@@ -1319,6 +1331,14 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 		task.wait(0.5)
 	end
 	if needBombs > 0 then flog(("sell stop bombs %d -> %d"):format(b0, bombCount())) end
+	if bombCount() - b0 < needBombs then
+		-- the buy from the seat did nothing: get out and buy at the counter (finds the shop call by itself)
+		flog("buy from the car did not add bombs, buying on foot")
+		local ok, e = pcall(JOBS.buy.run, needBombs - (bombCount() - b0))
+		if not ok then if e == Stop then error(Stop, 0) end; flog("on-foot buy: " .. tostring(e)) end
+		if not seated() then enterCar() end
+		return
+	end
 	if stop and stop.slide then slideCar(ground(stop.land, 6) + Vector3.new(0, 1, 0)) end
 end }
 
@@ -1334,6 +1354,7 @@ end
 
 -- one full run -----------------------------------------------------------------------------------------------------------------
 -- true = opened / robbed (cooldown), false = closed and ready, nil = not loaded (unknown)
+local bankReady
 robbedState = function(...)
 	local x = path(...)
 	if not x then return nil end
@@ -1346,12 +1367,21 @@ robbedState = function(...)
 	end
 	return false
 end
+-- the bank's vault door carries Enabled: true while it can be blown, false from the moment the robbery closes (~40 s after the
+-- blast) until the cooldown is over; Opened alone goes back to false at that moment, so it cannot tell "robbed" from "ready"
+bankReady = function()
+	local v = path("Robberies", "BankRobbery", "VaultDoor")
+	if not v then return nil end
+	if v:GetAttribute("Opened") == true then return false end
+	if v:GetAttribute("Enabled") == false then return false end
+	return true
+end
 local function runOnce()
 	local plan = {}
 	local bombsNeeded = (Farm.Bank and 1 or 0) + (Farm.Club and 1 or 0)
 	local have = bombCount()
 	flog("bombs: " .. bombReport())
-	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.buy, arg = bombsNeeded - have } end
+	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.sell, arg = bombsNeeded, first = true } end
 	-- skip what is already robbed (on cooldown) instead of flying there for nothing; when it is not loaded we cannot tell, so it is tried
 	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true
 	local wantOffice = Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true
@@ -1360,7 +1390,7 @@ local function runOnce()
 	if Farm.Office and not wantOffice then skipped[#skipped + 1] = "office safe" end
 	if wantStorage or wantOffice then plan[#plan + 1] = { job = JOBS.jeweler, storage = wantStorage, office = wantOffice } end
 	if Farm.Bank then
-		if robbedState("Robberies", "BankRobbery") == true then skipped[#skipped + 1] = "bank" else plan[#plan + 1] = { job = JOBS.bank } end
+		if bankReady() == false then skipped[#skipped + 1] = "bank" else plan[#plan + 1] = { job = JOBS.bank } end
 	end
 	if Farm.Club then
 		if robbedState("Robberies", "Club Robbery", "Club") == true then skipped[#skipped + 1] = "club" else plan[#plan + 1] = { job = JOBS.club } end
@@ -1394,7 +1424,7 @@ local function runOnce()
 	for i, p in ipairs(plan) do
 		check()
 		O.Step(i)
-		if (p.job == JOBS.bank or p.job == JOBS.club) and bombCount() < 1 and not remote("equip") then
+		if (p.job == JOBS.bank or p.job == JOBS.club) and bombCount() < 1 then
 			O.Mark(i, "skip")
 			notify(p.job.name .. ": skipped, no bomb", "warn")
 		else
