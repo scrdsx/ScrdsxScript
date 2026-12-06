@@ -1,14 +1,14 @@
--- HUD style (v8 "Carbon"): one look for every on-screen tag and pill outside the menu (route pill, robbery tags, loot tags,
--- ESP radar / hover card). Flat graphite, squared 6 px corners, a faint cool hairline, off-white text. No gradients.
+-- HUD style (Feyzi): one look for every on-screen tag and pill outside the menu (route pill, robbery tags, loot tags,
+-- ESP radar / hover card). Flat near-black, 6 px corners, a faint pink hairline, soft white text. No gradients.
 local Theme = __import("ui/theme")
 
 local Hud = {
-	BG = Color3.fromRGB(14, 16, 20),
+	BG = Color3.fromRGB(14, 13, 19),
 	BG_T = 0.12,
-	TEXT = Color3.fromRGB(236, 239, 244),
-	SUB = Color3.fromRGB(150, 156, 168),
-	OFF = Color3.fromRGB(54, 58, 68),
-	EDGE = Color3.fromRGB(190, 198, 212),
+	TEXT = Color3.fromRGB(244, 242, 247),
+	SUB = Color3.fromRGB(162, 159, 174),
+	OFF = Color3.fromRGB(58, 57, 72),
+	EDGE = Color3.fromRGB(255, 140, 170),
 	FONT = Enum.Font.BuilderSansMedium,
 	BOLD = Enum.Font.BuilderSansBold,
 }

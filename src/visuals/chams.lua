@@ -8,7 +8,7 @@ local ESP = __import("visuals/esp")
 local Visuals = {
 	Chams = {
 		Enabled = false, Fill = Color3.fromRGB(243, 156, 18), Outline = Color3.fromRGB(255, 255, 255), FillAlpha = 0.55, OutlineAlpha = 0.0,
-		AlwaysOnTop = true, TeamColors = true, Pulse = true, MaxDist = 1500, Self = false, Count = 0,
+		AlwaysOnTop = true, TeamColors = true, Pulse = true, Breathe = false, MaxDist = 1500, Self = false, Count = 0,
 		Teams = { Police = true, FireDepartment = true, Citizen = true, Other = true },
 	},
 	Pointers = {
@@ -123,13 +123,19 @@ local function chamStep()
 		local col, _, wanted = colourOf(e.plr, { TeamColors = C.TeamColors, Color = C.Fill })
 		local fillA = C.FillAlpha
 		if wanted and C.Pulse then fillA = math.clamp(C.FillAlpha - 0.25 + 0.25 * math.sin(t * 6), 0, 1) end
+		local outA = C.OutlineAlpha
+		if C.Breathe then -- every outline glows in and out together (quantized: a Highlight redraws on every write)
+			local b = 0.5 + 0.5 * math.sin(t * 2.4)
+			outA = math.floor(math.clamp(C.OutlineAlpha + 0.55 * b, 0, 1) * 10 + .5) / 10
+			fillA = math.clamp(fillA + 0.15 * b, 0, 1)
+		end
 		-- a Highlight re-renders on every property write, so only write what changed
 		local oc = C.TeamColors and col:Lerp(Color3.new(1, 1, 1), 0.55) or C.Outline
 		fillA = math.floor(fillA * 50 + .5) / 50
 		if h.FillColor ~= col then h.FillColor = col end
 		if h.FillTransparency ~= fillA then h.FillTransparency = fillA end
 		if h.OutlineColor ~= oc then h.OutlineColor = oc end
-		if h.OutlineTransparency ~= C.OutlineAlpha then h.OutlineTransparency = C.OutlineAlpha end
+		if h.OutlineTransparency ~= outA then h.OutlineTransparency = outA end
 		local dm = C.AlwaysOnTop and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
 		if h.DepthMode ~= dm then h.DepthMode = dm end
 	end

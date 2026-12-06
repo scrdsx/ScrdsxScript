@@ -1,4 +1,4 @@
--- Scrdsx Solutions (Emergency Hamburg). Entry point: loading screen, the window, one file per tab (src/tabs/), configs, unload.
+-- Feyzi (Emergency Hamburg). Entry point: log, loading screen, the panels, one file per tab (src/tabs/), configs, unload.
 -- Folders:  core/ (config, sounds, logo, icons, loading)   ui/ (the UI library)   tabs/ (what each tab shows)
 --           combat/  visuals/  vehicle/  police/  drive/  player/  client/   (the features themselves)
 local UIS = game:GetService("UserInputService")
@@ -7,11 +7,14 @@ local Sfx = __import("core/sfx")
 local Loading = __import("core/loading")
 local FPS = __import("client/fps")
 local Prank = __import("client/prank")
+local Log = __import("core/log")
 
 local env = getgenv and getgenv() or _G
-local TITLE = "Scrdsx"
-local SUBTITLE = "Solutions  v" .. tostring(env.ScrdsxVersion or "?")
-print("[Scrdsx] running " .. SUBTITLE)
+local TITLE = "Feyzi"
+local VERSION = "v" .. tostring(env.ScrdsxVersion or "?")
+local SUBTITLE = VERSION .. "  ·  " .. tostring(env.ScrdsxCommit or "local")
+Log.Start()
+Log.Info("feyzi", "starting " .. VERSION .. " (" .. tostring(env.ScrdsxCommit or "?") .. ")")
 
 -- a second run replaces the first
 if env.__ScrdsxScript then pcall(env.__ScrdsxScript) end
@@ -22,12 +25,13 @@ local function safe(name, f)
 	local ok, err = pcall(f)
 	if not ok then
 		startErrors[#startErrors + 1] = name .. ": " .. tostring(err)
-		warn("[Scrdsx] " .. name .. " failed to start: " .. tostring(err))
+		Log.Error(name, "failed to start: " .. tostring(err))
 	end
 end
 
 Loading.run(TITLE, SUBTITLE)
-local win = UI.new({ Title = TITLE, Subtitle = SUBTITLE })
+local tUi = os.clock()
+local win = UI.new({ Title = TITLE, Subtitle = SUBTITLE, Version = VERSION })
 
 local alive = true
 local ctx = {
@@ -39,7 +43,9 @@ local ctx = {
 
 -- TABS (order = order in the sidebar) -------------------------------------------------------------------------------------------
 for _, name in ipairs({ "aim", "visuals", "chams", "crosshair", "skins", "vehicle", "police", "player", "shaders", "utility" }) do
+	local t = os.clock()
 	safe("tab " .. name, function() __import("tabs/" .. name)(ctx) end)
+	Log.Add("info", "ui", ("tab %s built in %d ms"):format(name, math.floor((os.clock() - t) * 1000)), true)
 end
 safe("fps", FPS.Start)
 local configs = __import("tabs/configs")(ctx)
@@ -61,12 +67,15 @@ local function unload()
 		if m.Destroy then pcall(m.Destroy) end
 	end
 	win:Destroy()
+	Log.Info("feyzi", "unloaded")
+	Log.Stop()
 	env.__ScrdsxScript = nil
 end
 ctx.unload = unload
 env.__ScrdsxScript = unload
 
 local settings = __import("tabs/settings")(ctx)
+safe("tab logs", function() __import("tabs/logs")(ctx) end)
 
 configs.loadStart()
 settings.afterLoad()
@@ -82,8 +91,9 @@ table.insert(win.conns, UIS.InputBegan:Connect(function(i, gp)
 	if Sfx.Keys and i.UserInputType == Enum.UserInputType.Keyboard then Sfx.Key(i.KeyCode == Enum.KeyCode.Space) end
 end))
 
-win:Notify(TITLE .. " loaded  v" .. tostring(env.ScrdsxVersion or "?"))
-if #startErrors > 0 then win:Notify(#startErrors .. " part(s) failed to start (Settings > Copy diagnostics)", 6, "warn") end
+Log.Ok("feyzi", ("ready: %d panels, %d modules, %d settings, UI built in %d ms"):format(#win.tabs, #win.modules, (function() local n = 0; for _ in pairs(win.flags) do n = n + 1 end; return n end)(), math.floor((os.clock() - tUi) * 1000)))
+win:Notify(TITLE .. " loaded  " .. VERSION .. "  ·  RightShift to hide", 4, "success")
+if #startErrors > 0 then win:Notify(#startErrors .. " part(s) failed to start - see the Logs panel", 6, "warn") end
 Prank.Run(win, UI, function() settings.applyTheme(false) end) -- one-time joke for two friends, nothing for anybody else
 
 -- update watcher: tells you when a newer version is published
@@ -94,6 +104,7 @@ task.spawn(function()
 		local ok, latest = pcall(env.ScrdsxFetchVersion)
 		if ok and latest ~= "" and latest ~= env.ScrdsxVersion and latest ~= told then
 			told = latest
+			Log.Info("update", "v" .. latest .. " is out")
 			win:Notify("Update available: v" .. latest .. "  (Settings > Update now)", 12)
 		end
 		task.wait(60)

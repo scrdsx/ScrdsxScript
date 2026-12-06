@@ -19,6 +19,9 @@ local ESP = {
 	Tracers = false, TracerFrom = "Bottom", TracerTo = "Feet", TracerThickness = 1.4, Wanted = true, Hover = true,
 	Fade = true, Radar = true, MaxDist = 900, RadarDist = 350, TextSize = 13,
 	Stars = true, CarInfo = true, Spots = false, SpotDist = 220, SpotsWantedOnly = false,
+	-- Feyzi looks: box style, colour source, name style, head dot, glowing tracers, off-screen arrows
+	BoxStyle = "Corner glow", ColorMode = "Role", CustomColor = Color3.fromRGB(255, 92, 128), NameStyle = "Pill", HeadDot = false,
+	GlowTracers = true, GlowStrength = 1, Arrows = true, ArrowRadius = 240,
 	Teams = { Police = true, FireDepartment = true, Citizen = true, Other = true },
 	OnPolice = nil, Info = "off",
 }
@@ -223,6 +226,19 @@ local function build(e)
 	e.boxS = mk("UIStroke", { Thickness = 1.2, Color = COL.Citizen }, e.box)
 	e.boxG = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.boxS)
 	e.boxOG = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.boxOS)
+	-- glow: two wider, fainter strokes in the box colour behind the box (each frame can carry one UIStroke)
+	e.glow1 = mk("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 1 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 4) }, e.glow1)
+	e.glowS1 = mk("UIStroke", { Thickness = 4, Color = COL.Citizen, Transparency = 0.7 }, e.glow1)
+	e.glowG1 = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.glowS1)
+	e.glow2 = mk("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 1 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, e.glow2)
+	e.glowS2 = mk("UIStroke", { Thickness = 9, Color = COL.Citizen, Transparency = 0.88 }, e.glow2)
+	e.glowG2 = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.glowS2)
+	-- head dot: a ring on the head
+	e.headDot = mk("Frame", { BackgroundColor3 = COL.Citizen, BackgroundTransparency = 0.75, BorderSizePixel = 0, Visible = false, ZIndex = 3 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.headDot)
+	e.headDotS = mk("UIStroke", { Thickness = 1.5, Color = COL.Citizen }, e.headDot)
 	-- health: thin bar on the left
 	e.hpBg = mk("Frame", { BackgroundColor3 = BLACK, BackgroundTransparency = 0.35, BorderSizePixel = 0, Visible = false, ZIndex = 2 }, gui)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.hpBg)
@@ -253,7 +269,13 @@ local function buildBones(e)
 	for i = 1, #BONES_R15 do e.bones[i] = line(2) end
 end
 
-local PARTS = { "boxO", "box", "hpBg", "pill", "info", "lineO", "line" }
+local PARTS = { "boxO", "box", "glow1", "glow2", "headDot", "hpBg", "pill", "info", "lineO", "line" }
+
+-- off-screen arrow (its own life: shown while the player is NOT on screen, so it is not one of the PARTS hide() handles)
+local function buildArrow(e)
+	e.arr = mk("TextLabel", { AnchorPoint = Vector2.new(.5, .5), BackgroundTransparency = 1, Text = "▲", Font = Enum.Font.BuilderSansBold, TextSize = 20,
+		TextColor3 = COL.Citizen, TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.5, Visible = false, ZIndex = 6 }, gui)
+end
 
 local function hide(e)
 	if e.hidden then return end
@@ -275,6 +297,7 @@ local function dropEntry(plr)
 	if not e then return end
 	entries[plr] = nil
 	for _, k in ipairs(PARTS) do if e[k] then pcall(function() e[k]:Destroy() end) end end
+	if e.arr then pcall(function() e.arr:Destroy() end) end
 	if e.bones then for _, b in ipairs(e.bones) do pcall(function() b:Destroy() end) end end
 end
 
@@ -406,7 +429,7 @@ local function updateRadar(cam, origin)
 end
 
 local function hideAll()
-	for _, e in pairs(entries) do hide(e) end
+	for _, e in pairs(entries) do hide(e); if e.arr then e.arr.Visible = false end end
 	if hover then hover.Visible = false end
 end
 
@@ -498,25 +521,30 @@ local function update()
 	local hoverBest, hoverD, hoverText
 	local ts = ESP.TextSize
 	for plr, e in pairs(entries) do
-		local shown = false
+		local shown, arrowOn = false, false
 		local ch, hrp, hum = charRef(e, plr, now)
 		if hrp and hum and hum.Health > 0 then
 			local role, col, group = roleOf(plr)
 			local pos = hrp.Position
 			local d = (pos - origin).Magnitude
 			if ESP.Teams[group] and d <= ESP.MaxDist then
+				local wantedNow = hrp:GetAttribute("IsWanted") == true
+				local c = (wantedNow and ESP.Wanted) and RED or (ESP.ColorMode == "Theme" and Hud.Accent()) or (ESP.ColorMode == "Custom" and ESP.CustomColor) or col
 				local head = e.head
 				local topW = (head and head.Parent) and (head.Position + V3(0, head.Size.Y * 0.62, 0)) or (pos + V3(0, 2.6, 0))
 				local top = cam:WorldToViewportPoint(topW)
 				local bot = cam:WorldToViewportPoint(pos - V3(0, e.foot or 3, 0))
-				if top.Z > 0 and bot.Z > 0 and bot.Y > -50 and top.Y < vs.Y + 50 then
+				e.lastPos, e.arrowCol = pos, c
+				e.arrowTr = ESP.Fade and math.floor(math.clamp((d - ESP.MaxDist * 0.6) / (ESP.MaxDist * 0.4), 0, 0.7) * 20 + .5) / 20 or 0
+				local onScreen = top.Z > 0 and bot.Z > 0 and bot.Y > -50 and top.Y < vs.Y + 50
+				if ESP.Arrows and not onScreen then arrowOn = true end
+				if onScreen then
 					shown = true
 					if not e.built then build(e) end
 					e.hidden = false
 					local wanted = hrp:GetAttribute("IsWanted") == true
 					if now - (e.slow or 0) > 0.5 then slowTick(e, plr, ch, hrp, hum, role, col, wanted, now) end
 
-					local c = (wanted and ESP.Wanted) and RED or col
 					local h = math.max(bot.Y - top.Y, 6)
 					local w = math.max(h * 0.58, 4)
 					local cx = (top.X + bot.X) / 2
@@ -524,6 +552,7 @@ local function update()
 					local far = d > ESP.MaxDist * 0.6
 					local fade = ESP.Fade and math.clamp(1 - (d - ESP.MaxDist * 0.6) / (ESP.MaxDist * 0.4), 0.2, 1) or 1
 					local trQ = math.floor((1 - fade) * 20 + .5) / 20 -- transparency in 5% steps: fewer writes while walking away
+					if ESP.Arrows and (cx < -20 or cx > vs.X + 20) then arrowOn = true end
 
 					-- box
 					vis(e.box, ESP.Boxes)
@@ -531,10 +560,34 @@ local function update()
 					if ESP.Boxes then
 						rect(e, e.box, x0, y0, w, h)
 						prop(e, "bc", e.boxS, "Color", c); prop(e, "bt", e.boxS, "Transparency", trQ)
-						prop(e, "bk", e.boxG, "Enabled", ESP.CornerBox); prop(e, "bok", e.boxOG, "Enabled", ESP.CornerBox)
+						local style = ESP.BoxStyle
+						local cornered = style == "Corner" or style == "Corner glow"
+						prop(e, "bk", e.boxG, "Enabled", cornered); prop(e, "bok", e.boxOG, "Enabled", cornered)
 						local ft = ESP.Fill and (0.88 + trQ * 0.12) or 1
 						prop(e, "fc", e.box, "BackgroundColor3", c); prop(e, "ft", e.box, "BackgroundTransparency", ft)
 						if ESP.Outline then rect(e, e.boxO, x0, y0, w, h); prop(e, "ot", e.boxOS, "Transparency", 0.55 + trQ * 0.45) end
+					end
+					local glowOn = ESP.Boxes and (ESP.BoxStyle == "Glow" or ESP.BoxStyle == "Corner glow")
+					vis(e.glow1, glowOn); vis(e.glow2, glowOn)
+					if glowOn then
+						local cornered = ESP.BoxStyle == "Corner glow"
+						local gs = ESP.GlowStrength
+						rect(e, e.glow1, x0, y0, w, h); rect(e, e.glow2, x0, y0, w, h)
+						prop(e, "g1c", e.glowS1, "Color", c); prop(e, "g2c", e.glowS2, "Color", c)
+						prop(e, "g1t", e.glowS1, "Transparency", math.min(1 - (0.32 * gs) * (1 - trQ), 1))
+						prop(e, "g2t", e.glowS2, "Transparency", math.min(1 - (0.14 * gs) * (1 - trQ), 1))
+						prop(e, "g1k", e.glowG1, "Enabled", cornered); prop(e, "g2k", e.glowG2, "Enabled", cornered)
+					end
+
+					-- head dot (close players only)
+					local hdOn = ESP.HeadDot and head and head.Parent and d < 400
+					vis(e.headDot, hdOn and true or false)
+					if hdOn then
+						local hp = cam:WorldToViewportPoint(head.Position)
+						local r = math.clamp(w * 0.16, 3, 14)
+						rect(e, e.headDot, hp.X - r, hp.Y - r, r * 2, r * 2)
+						prop(e, "hdc", e.headDotS, "Color", c); prop(e, "hdf", e.headDot, "BackgroundColor3", c)
+						prop(e, "hdt", e.headDotS, "Transparency", trQ)
 					end
 
 					-- health bar (left side), not for far players
@@ -570,7 +623,13 @@ local function update()
 						rect(e, e.pill, cx, y0 - 4, e.pw or 60, e.ph or 22)
 						prop(e, "dc", e.dot, "BackgroundColor3", c)
 						prop(e, "sc", e.pillS, "Color", c)
-						prop(e, "pt", e.pill, "BackgroundTransparency", 0.18 + trQ * 0.6)
+						local clean = ESP.NameStyle == "Text"
+						prop(e, "pt", e.pill, "BackgroundTransparency", clean and 1 or (0.18 + trQ * 0.6))
+						prop(e, "pse", e.pillS, "Enabled", not clean)
+						prop(e, "dv", e.dot, "Visible", not clean)
+						prop(e, "nst", e.nameL, "TextStrokeTransparency", clean and 0.35 or 1)
+						prop(e, "dst", e.distL, "TextStrokeTransparency", clean and 0.5 or 1)
+						if clean then prop(e, "nlc", e.nameL, "TextColor3", c) else prop(e, "nlc", e.nameL, "TextColor3", Hud.TEXT) end
 						prop(e, "ntr", e.nameL, "TextTransparency", trQ)
 					end
 
@@ -619,7 +678,7 @@ local function update()
 					-- tracer (from the bottom / centre / cursor to the feet, body or head), dark outline under it
 					if ESP.Tracers then
 						if not e.line then buildLines(e) end
-						vis(e.line, true); vis(e.lineO, ESP.Outline)
+						vis(e.line, true); vis(e.lineO, ESP.Outline or ESP.GlowTracers)
 						local ox, oy = vs.X / 2, vs.Y - 2
 						if ESP.TracerFrom == "Centre" then oy = vs.Y / 2 elseif ESP.TracerFrom == "Cursor" and mouse then ox, oy = mouse.X, mouse.Y end
 						local ty = y0 + h
@@ -629,7 +688,14 @@ local function update()
 						if ESP.Outline then seg(e, e.lineO, ox, oy, cx, ty, th + 2) end
 						prop(e, "lc", e.line, "BackgroundColor3", c)
 						prop(e, "lt", e.line, "BackgroundTransparency", 0.15 + trQ * 0.85)
-						prop(e, "lot", e.lineO, "BackgroundTransparency", 0.6 + trQ * 0.4)
+						if ESP.GlowTracers then
+							seg(e, e.lineO, ox, oy, cx, ty, th + 5)
+							prop(e, "loc", e.lineO, "BackgroundColor3", c)
+							prop(e, "lot", e.lineO, "BackgroundTransparency", 0.8 + trQ * 0.2)
+						else
+							prop(e, "loc", e.lineO, "BackgroundColor3", BLACK)
+							prop(e, "lot", e.lineO, "BackgroundTransparency", 0.6 + trQ * 0.4)
+						end
 					elseif e.line then
 						vis(e.line, false); vis(e.lineO, false)
 					end
@@ -642,6 +708,21 @@ local function update()
 			end
 		end
 		if not shown then hide(e) end
+		if arrowOn then
+			if not e.arr then buildArrow(e) end
+			local rel = cam.CFrame:PointToObjectSpace(e.lastPos)
+			local ang = math.atan2(rel.X, -rel.Z)
+			local R = math.min(ESP.ArrowRadius, vs.Y / 2 - 30)
+			local ax, ay = vs.X / 2 + math.sin(ang) * R, vs.Y / 2 - math.cos(ang) * R
+			local ac = e.arrowCol or COL.Citizen
+			e.arr.Position = UDim2.fromOffset(ax, ay)
+			prop(e, "arot", e.arr, "Rotation", math.floor(math.deg(ang) + .5))
+			prop(e, "acol", e.arr, "TextColor3", ac)
+			prop(e, "atr", e.arr, "TextTransparency", e.arrowTr or 0)
+			vis(e.arr, true)
+		elseif e.arr then
+			vis(e.arr, false)
+		end
 	end
 	if hoverBest then
 		if hoverLabel.Text ~= hoverText then hoverLabel.Text = hoverText end

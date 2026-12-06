@@ -1,10 +1,10 @@
--- Scrdsx Solutions loader: fetches each module from src/ and runs them. No bundle needed.
+-- Feyzi loader: fetches every module from src/ at the same time, pins the commit, times it, and runs src/main.lua. No bundle needed.
 -- Set getgenv().ScrdsxBase to the folder URL (ending in /) that holds loader.lua and src/.
 -- Set getgenv().ScrdsxLocal = "ScrdsxScript/" to read from the executor workspace instead.
 local env = getgenv and getgenv() or _G
 local BASE = env.ScrdsxBase or "https://raw.githubusercontent.com/scrdsx/ScrdsxScript/main/"
 local LOCAL = env.ScrdsxLocal
-local MODULES = { "client/fps", "client/prank", "client/utility", "combat/aim", "combat/crosshair", "core/config", "core/hud", "core/icons", "core/loading", "core/logo", "core/sfx", "drive/autodrive", "drive/autonpc", "drive/roaddata", "drive/roadplan", "player/hop", "player/loot", "player/player", "player/world", "police/radar", "tabs/aim", "tabs/chams", "tabs/configs", "tabs/crosshair", "tabs/player", "tabs/police", "tabs/settings", "tabs/shaders", "tabs/skins", "tabs/utility", "tabs/vehicle", "tabs/visuals", "ui/base", "ui/colorpicker", "ui/controls", "ui/init", "ui/module", "ui/theme", "ui/window", "vehicle/anticrash", "vehicle/antiflat", "vehicle/fly", "vehicle/maybach", "vehicle/repair", "vehicle/speed", "vehicle/vehicle", "visuals/chams", "visuals/esp", "visuals/lootesp", "visuals/route", "visuals/shaders", "visuals/shops", "visuals/skins", "main" } -- written by build.py (every file in src/); main last
+local MODULES = { "client/fps", "client/prank", "client/utility", "combat/aim", "combat/crosshair", "core/config", "core/hud", "core/icons", "core/loading", "core/log", "core/logo", "core/sfx", "drive/autodrive", "drive/autonpc", "drive/roaddata", "drive/roadplan", "player/hop", "player/loot", "player/player", "player/world", "police/radar", "tabs/aim", "tabs/chams", "tabs/configs", "tabs/crosshair", "tabs/logs", "tabs/player", "tabs/police", "tabs/settings", "tabs/shaders", "tabs/skins", "tabs/utility", "tabs/vehicle", "tabs/visuals", "ui/base", "ui/colorpicker", "ui/controls", "ui/init", "ui/module", "ui/theme", "ui/window", "vehicle/anticrash", "vehicle/antiflat", "vehicle/fly", "vehicle/maybach", "vehicle/repair", "vehicle/speed", "vehicle/vehicle", "visuals/chams", "visuals/esp", "visuals/lootesp", "visuals/route", "visuals/shaders", "visuals/shops", "visuals/skins", "main" } -- written by build.py (every file in src/); main last
 
 -- raw.githubusercontent.com caches files for ~5 minutes (and some executors cache on top), so a plain
 -- fetch can hand back an old release. Pin to the latest commit SHA instead: those URLs never go stale.
@@ -91,6 +91,12 @@ for _, name in ipairs(MODULES) do
 end
 local t0 = os.clock()
 while pending > 0 and os.clock() - t0 < 60 do task.wait() end
-assert(not failed and pending == 0, "failed to load " .. tostring(failed or "(timeout)"))
+if failed or pending > 0 then
+	warn("[Feyzi] loader: could not download " .. tostring(failed or (pending .. " module(s), timed out after 60 s")))
+	error("[Feyzi] failed to load " .. tostring(failed or "(timeout)"), 0)
+end
+-- timing for the loading screen and the Logs panel
+env.FeyziLoad = { modules = #MODULES, ms = math.floor((os.clock() - t0) * 1000), commit = env.ScrdsxCommit, source = LOCAL and "workspace" or "github" }
+print(("[Feyzi] loader: %d modules in %d ms (%s)"):format(#MODULES, env.FeyziLoad.ms, tostring(env.ScrdsxCommit)))
 
 return req("main")

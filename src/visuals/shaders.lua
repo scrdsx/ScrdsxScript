@@ -2,13 +2,14 @@
 -- Pick a preset, then scale it with Intensity; the time of day can be pinned too. Everything is removed again when turned off or unloaded.
 local Lighting = game:GetService("Lighting")
 
-local Shaders = { Enabled = false, Preset = "Cinematic", Intensity = 1, Bloom = true, Rays = true, DoF = false, Haze = true, PinTime = false, Time = 17, Exposure = 0 }
-Shaders.Presets = { "Cinematic", "Vivid", "Golden hour", "Synthwave", "Noir", "Arctic", "Dream", "Toxic", "Sunset glow" }
+local Shaders = { Enabled = false, Preset = "Feyzi", Intensity = 1, Bloom = true, Rays = true, DoF = false, Haze = true, PinTime = false, Time = 17, Exposure = 0 }
+Shaders.Presets = { "Feyzi", "Cinematic", "Vivid", "Golden hour", "Synthwave", "Noir", "Arctic", "Dream", "Toxic", "Sunset glow" }
 
 local function C(r, g, b) return Color3.fromRGB(r, g, b) end
 local WHITE = C(255, 255, 255)
 -- cc = ColorCorrection, bl = Bloom (Intensity, Size, Threshold), sr = SunRays, dof = DepthOfField, ex = exposure, hz = Atmosphere haze (Density, Haze, Color)
 local P = {
+	["Feyzi"]       = { cc = { b = -0.02, c = 0.18, s = 0.28, t = C(255, 226, 232) }, bl = { 0.9, 36, 0.85 }, sr = { 0.16, 0.65 }, dof = { 0.0, 90, 60 }, ex = 0.02, hz = { 0.38, 1.5, C(255, 150, 175) } },
 	["Cinematic"]   = { cc = { b = -0.02, c = 0.14, s = 0.06, t = C(255, 244, 232) }, bl = { 0.45, 28, 1.0 }, sr = { 0.1, 0.55 }, dof = { 0.12, 90, 60 }, ex = 0.0, hz = { 0.32, 0.9, C(190, 200, 215) } },
 	["Vivid"]       = { cc = { b = 0.0, c = 0.12, s = 0.42, t = WHITE }, bl = { 0.35, 24, 1.1 }, sr = { 0.08, 0.5 }, dof = { 0.0, 90, 60 }, ex = 0.05, hz = { 0.25, 0.4, C(180, 205, 235) } },
 	["Golden hour"] = { cc = { b = 0.02, c = 0.12, s = 0.22, t = C(255, 214, 168) }, bl = { 0.6, 30, 0.95 }, sr = { 0.28, 0.7 }, dof = { 0.0, 90, 60 }, ex = 0.12, hz = { 0.36, 1.4, C(255, 196, 140) } },

@@ -17,7 +17,7 @@ return function(ctx)
 	local tSet = win:Tab("Settings", { Section = "Client", Icon = 9 })
 	tSet:Section("Window")
 	tSet:Slider({ Name = "UI scale", Min = 0.7, Max = 1.4, Step = 0.05, Default = 1, Callback = function(v) win:SetScale(v) end })
-	tSet:Slider({ Name = "Blur behind the window", Min = 0, Max = 30, Step = 1, Default = 0, Callback = function(v) win:SetBlur(v) end })
+	tSet:Slider({ Name = "Blur behind the menu", Min = 0, Max = 30, Step = 1, Default = 0, Callback = function(v) win:SetBlur(v) end })
 	tSet:Toggle({ Name = "Module list (top right of the screen)", Default = true, Callback = function(v) win:SetArrayList(v) end })
 	-- PERFORMANCE: no FPS tab any more. The script itself is light (nothing per frame unless a visual is on); these are the optional extras.
 	tSet:Section("Performance")
@@ -27,7 +27,7 @@ return function(ctx)
 	tSet:Toggle({ Name = "Unlock the FPS limit", Default = false, Callback = function(v) FPS.SetUnlock(v) end })
 	tSet:Slider({ Name = "FPS limit", Min = 30, Max = 360, Step = 10, Default = FPS.CapValue, Suffix = " fps", Callback = function(v) FPS.SetCap(v) end })
 	-- theme: accent + background as hex, applied to the window, remembered between sessions
-	local THEME_FILE = "ScrdsxScript/theme_v8.json"
+	local THEME_FILE = "ScrdsxScript/feyzi_theme.json"
 	local theme = { accent = "", bg = "" }
 	local function parseHex(t)
 		t = tostring(t or ""):gsub("[#%s]", "")
@@ -67,13 +67,12 @@ return function(ctx)
 		theme.bg = toHex(col); applyTheme(final)
 	end })
 	local THEMES = {
-		{ "Carbon (default)", UI.Palette().accent, UI.Palette().bg }, { "Ice", Color3.fromRGB(120, 204, 255), Color3.fromRGB(10, 13, 18) },
-		{ "Mono", Color3.fromRGB(232, 234, 240), Color3.fromRGB(12, 12, 14) }, { "Amber", Color3.fromRGB(255, 176, 64), Color3.fromRGB(14, 13, 12) },
-		{ "Coral", Color3.fromRGB(255, 122, 104), Color3.fromRGB(16, 12, 12) }, { "Orchid", Color3.fromRGB(196, 150, 255), Color3.fromRGB(13, 12, 19) },
-		{ "Mint", Color3.fromRGB(96, 230, 176), Color3.fromRGB(10, 16, 15) }, { "Rose", Color3.fromRGB(255, 120, 170), Color3.fromRGB(18, 12, 15) },
-		{ "Mocha (old)", Color3.fromRGB(236, 211, 172), Color3.fromRGB(16, 14, 13) },
+		{ "Feyzi (default)", UI.Palette().accent, UI.Palette().bg }, { "Ocean", Color3.fromRGB(64, 170, 255), Color3.fromRGB(8, 11, 18) },
+		{ "Violet", Color3.fromRGB(150, 96, 255), Color3.fromRGB(11, 9, 18) }, { "Lime", Color3.fromRGB(170, 236, 80), Color3.fromRGB(10, 12, 10) },
+		{ "Gold", Color3.fromRGB(255, 196, 70), Color3.fromRGB(14, 12, 9) }, { "Aqua", Color3.fromRGB(60, 230, 200), Color3.fromRGB(8, 14, 14) },
+		{ "Crimson", Color3.fromRGB(240, 60, 70), Color3.fromRGB(14, 9, 10) }, { "Mono", Color3.fromRGB(230, 230, 238), Color3.fromRGB(11, 11, 13) },
 	}
-	local themeNames, themeName = {}, "Carbon (default)"
+	local themeNames, themeName = {}, "Feyzi (default)"
 	for _, t in ipairs(THEMES) do themeNames[#themeNames + 1] = t[1] end
 	tSet:Choice({ Name = "Theme preset", NoSave = true, Options = themeNames, Default = themeName, Callback = function(v)
 		themeName = v
@@ -86,8 +85,8 @@ return function(ctx)
 	if theme.accent ~= "" or theme.bg ~= "" then task.defer(applyTheme, false) end
 	tSet:Section("Quick accent colours")
 	for _, pr in ipairs({
-		{ "Lime", Color3.fromRGB(198, 241, 106) }, { "Ice", Color3.fromRGB(120, 204, 255) }, { "Orchid", Color3.fromRGB(196, 150, 255) },
-		{ "Coral", Color3.fromRGB(255, 122, 104) }, { "Amber", Color3.fromRGB(255, 176, 64) }, { "Silver", Color3.fromRGB(214, 218, 228) },
+		{ "Pink", Color3.fromRGB(255, 92, 128) }, { "Blue", Color3.fromRGB(64, 170, 255) }, { "Violet", Color3.fromRGB(150, 96, 255) },
+		{ "Green", Color3.fromRGB(90, 220, 130) }, { "Gold", Color3.fromRGB(255, 196, 70) }, { "Red", Color3.fromRGB(240, 60, 70) },
 	}) do
 		tSet:Button({ Name = "Accent: " .. pr[1], Callback = function()
 			accentPick:Set(pr[2], true)
@@ -118,7 +117,7 @@ return function(ctx)
 		-- env and getgenv() or _G
 		local L = {}
 		local function add(s) L[#L + 1] = s end
-		add("Scrdsx " .. tostring(env.ScrdsxVersion) .. " (" .. tostring(env.ScrdsxCommit) .. ")")
+		add("Feyzi " .. tostring(env.ScrdsxVersion) .. " (" .. tostring(env.ScrdsxCommit) .. ")")
 		local okE, ex = pcall(function() return identifyexecutor and table.concat({ identifyexecutor() }, " ") end)
 		add("executor: " .. tostring(okE and ex or "unknown"))
 		local caps = {}

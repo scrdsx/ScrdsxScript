@@ -19,7 +19,7 @@ return function(M)
 		local color = o.Default or T.accent
 		local h, s, v = color:ToHSV()
 		local hit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = f })
-		local sw = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, compact and -10 or -12, 0, compact and 8 or 12), Size = UDim2.fromOffset(34, 20), BackgroundColor3 = color, BorderSizePixel = 0, Parent = f }, { corner(5) })
+		local sw = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.fromOffset(30, 18), BackgroundColor3 = color, BorderSizePixel = 0, Parent = f }, { corner(9) })
 		new("UIStroke", { Color = WHITE, Thickness = 1, Transparency = .82, Parent = sw })
 
 		local obj = {}

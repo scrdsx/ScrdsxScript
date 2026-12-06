@@ -3,27 +3,28 @@
 local WHITE, BLACK = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 local function pickFont(n, fb) local ok, f = pcall(function() return Enum.Font[n] end); return (ok and f) or fb end
 local T = {
-	-- v8 "Carbon": cool graphite surfaces, crisp off-white text, one lime accent. Squared corners, hairlines instead of shadows.
-	bg = Color3.fromRGB(11, 12, 15),
-	side = Color3.fromRGB(14, 15, 19),
-	panel = Color3.fromRGB(18, 20, 25),
-	elem = Color3.fromRGB(26, 28, 35),
-	hover = Color3.fromRGB(33, 36, 44),
-	stroke = Color3.fromRGB(31, 34, 41),
-	text = Color3.fromRGB(236, 239, 244),
-	sub = Color3.fromRGB(150, 156, 168),
-	dim = Color3.fromRGB(96, 102, 114),
-	accent = Color3.fromRGB(198, 241, 106),
-	accentDim = Color3.fromRGB(32, 41, 26),
-	off = Color3.fromRGB(54, 58, 68),
-	chip = Color3.fromRGB(226, 248, 186),
-	gradA = Color3.fromRGB(168, 205, 90),
-	gradB = Color3.fromRGB(215, 246, 151),
-	strokeOn = Color3.fromRGB(78, 99, 46),
+	-- Feyzi: near-black violet-tinted surfaces, soft white text, a pink -> orange gradient accent (gradA -> gradB)
+	bg = Color3.fromRGB(10, 10, 14),
+	side = Color3.fromRGB(13, 13, 18),
+	panel = Color3.fromRGB(16, 16, 22),
+	elem = Color3.fromRGB(25, 25, 33),
+	hover = Color3.fromRGB(32, 32, 42),
+	stroke = Color3.fromRGB(33, 33, 44),
+	text = Color3.fromRGB(244, 242, 247),
+	sub = Color3.fromRGB(162, 159, 174),
+	dim = Color3.fromRGB(106, 103, 120),
+	accent = Color3.fromRGB(255, 92, 128),
+	accentDim = Color3.fromRGB(42, 22, 31),
+	off = Color3.fromRGB(58, 57, 72),
+	chip = Color3.fromRGB(255, 190, 204),
+	gradA = Color3.fromRGB(255, 77, 128),
+	gradB = Color3.fromRGB(255, 154, 84),
+	strokeOn = Color3.fromRGB(112, 44, 66),
 	font = pickFont("BuilderSansMedium", Enum.Font.Gotham),
 	bold = pickFont("BuilderSansBold", Enum.Font.GothamBold),
 	semi = pickFont("BuilderSansBold", Enum.Font.GothamBold),
 	title = pickFont("MontserratBold", pickFont("BuilderSansExtraBold", Enum.Font.GothamBold)),
+	black = pickFont("MontserratBlack", pickFont("BuilderSansExtraBold", Enum.Font.GothamBlack)),
 	mono = pickFont("RobotoMono", Enum.Font.Code),
 }
 
@@ -40,8 +41,9 @@ function Theme.Palette(accent, bg)
 	if not accent and not bg then return DEFAULT_P end
 	accent, bg = accent or DEFAULT_P.accent, bg or DEFAULT_P.bg
 	return {
-		accent = accent, accentDim = bg:Lerp(accent, .13), chip = accent:Lerp(WHITE, .45), gradA = accent:Lerp(BLACK, .15),
-		gradB = accent:Lerp(WHITE, .3), strokeOn = bg:Lerp(accent, .36),
+		accent = accent, accentDim = bg:Lerp(accent, .15), chip = accent:Lerp(WHITE, .55), gradA = accent,
+		gradB = (function() local h, s_, v = accent:ToHSV(); return Color3.fromHSV((h + .07) % 1, math.max(s_ * .9, .2), math.min(v * 1.05, 1)) end)(),
+		strokeOn = bg:Lerp(accent, .38),
 		bg = bg, side = lift(bg, 3), panel = lift(bg, 7), elem = lift(bg, 15), hover = lift(bg, 22), stroke = lift(bg, 20), off = lift(bg, 43), dim = lift(bg, 85),
 	}
 end

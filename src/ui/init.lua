@@ -1,6 +1,6 @@
--- Scrdsx UI library v8 "Carbon" (entry point). The look: a slim icon rail with tooltips, a header with breadcrumb + big title, search
--- and live fps / ping, modules as squared tiles in two columns whose settings open in a drawer from the right, page settings as
--- grouped lists, dropdowns, a module list panel and bottom-right toasts. Nothing runs per frame.
+-- Feyzi UI library (entry point). The look: a dock at the top (mark, wordmark, search, fps / ping) and one floating, draggable,
+-- foldable panel per tab; modules are rows whose settings fold open underneath; gradient accents (pink -> orange by default),
+-- stacked controls, a gradient module list and bottom-centre toasts. Nothing runs per frame.
 --   ui/theme.lua        colour tokens + palette maths
 --   ui/base.lua         helpers, row shapes, settings registry
 --   ui/window.lua       window, tabs, search, toasts, module list, configs, theme switching
