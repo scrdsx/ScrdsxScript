@@ -1122,7 +1122,24 @@ local function watchGrants()
 			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
 				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock()
 				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock()
-				elseif type(a) == "table" and type(rawget(a, "wantedLevel")) == "number" and rawget(a, "crimes") ~= nil then live.wanted = rawget(a, "wantedLevel") end
+				elseif type(a) == "table" and type(rawget(a, "wantedLevel")) == "number" and rawget(a, "crimes") ~= nil then
+					live.wanted, live.wantedAt = rawget(a, "wantedLevel"), os.clock()
+				elseif type(a) == "table" then
+					-- the table of every player's wanted state ({ [name] = { crimes, wantedLevel } }, pushed about every second): the only
+					-- source that is there right after a server hop; a player that is not listed is not wanted
+					local mine, isWanted = rawget(a, lp.Name), false
+					if type(mine) == "table" and type(rawget(mine, "wantedLevel")) == "number" then
+						live.wanted, live.wantedAt = rawget(mine, "wantedLevel"), os.clock()
+					else
+						local n = 0
+						for _, v in pairs(a) do
+							n = n + 1
+							if type(v) == "table" and type(rawget(v, "wantedLevel")) == "number" then isWanted = true; break end
+							if n > 5 then break end
+						end
+						if isWanted then live.wanted, live.wantedAt = 0, os.clock() end
+					end
+				end
 			end)
 		end
 	end
@@ -2179,7 +2196,14 @@ function Farm.Start()
 					local tWait, hopNow = os.clock(), false
 					while alive() do
 						local w = live.wanted or 0
-						if w >= 0.5 and os.clock() - tWait < 900 then
+						local fresh = live.wantedAt ~= nil and os.clock() - live.wantedAt < 15
+						-- the wanted table only comes while somebody is wanted: 25 s of silence while the game's other pushes DO arrive = nobody is
+						local silentOk = not fresh and live.at ~= nil and os.clock() - live.at < 15 and os.clock() - tWait >= 25
+						if silentOk then w = 0; fresh = true end
+						if not fresh and os.clock() - tWait < 900 then
+							-- never hop on a guess: leaving while wanted sends you to prison on the next server
+							say("no wanted level data yet: not hopping blind")
+						elseif w >= 0.5 and os.clock() - tWait < 900 then
 							say(("wanted %.1f: waiting somewhere safe, then the next robbery / server hop"):format(w))
 						elseif passes < 3 and robbable() > 0 then -- a robbery that keeps failing (a code that never works) must not loop forever
 							flog(("%d robbery(ies) open again, wanted %.1f: going for it"):format(robbable(), w))
