@@ -24,8 +24,9 @@ local Farm = {
 	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
 	Tween = false, TweenSpeed = 190, -- experimental: travel as the body (no car). OFF by default: the server did not follow a tweened body (sale, keypad and bomb throws all failed)
 	Sahur = true, -- a little wooden log character walks the route while the hidden body is tweened (client-side only)
-	Hide = false, HideWalk = 24, -- OFF by default (v1.9.18): with it on the server kept the body where the car landed and the club bomb flew from the roof
-	HideLoot = 6, -- body kept under the floor while walking / collecting (studs below where the route puts you)
+	-- sunk into the floor with the head just showing, like the other autorob script does (v1.9.19). 24 st deep was too deep: the server kept the
+	-- body where the car landed and the club bomb flew from the roof. Root is 3 st above the feet, so 4.5 = root 1.5 under the floor.
+	Hide = true, HideWalk = 4.5, HideLoot = 4.5, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
