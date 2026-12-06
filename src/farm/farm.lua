@@ -80,7 +80,9 @@ local function load()
 	pcall(function()
 		if not (isfile and isfile(SAVE)) then return end
 		local d = Http:JSONDecode(readfile(SAVE))
-		for k, v in pairs(d.remotes or {}) do if type(v) == "string" then R[k] = v end end
+		-- the detonate remote is NEVER taken from the save: an earlier "learner" stored the BUY remote there (it picked up the
+		-- next call another script made), so every first detonate was a buy call and the real one only fired from the second try
+		for k, v in pairs(d.remotes or {}) do if type(v) == "string" and k ~= "detonate" then R[k] = v end end
 		for k, v in pairs(d.ids or {}) do if type(v) == "string" then ID[k] = v end end
 		if type(d.buyArgs) == "table" and #d.buyArgs > 0 then BUY_ARGS = d.buyArgs end
 	end)
@@ -1060,7 +1062,6 @@ local function detonate(opened, label)
 			end
 		end
 		if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
-		Farm.LearnDetonate = true -- if you detonate by hand now, the call is learned
 		flog(("%s: detonate attempt %d (controller %s%s)"):format(label, attempt, tostring(ok1), e1 and (": " .. tostring(e1)) or ""))
 		t = os.clock()
 		while os.clock() - t < 4 do check(); if opened() then return true end; task.wait(0.1) end
@@ -1207,28 +1208,36 @@ local function useKeypad(pad, safe, label)
 		say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
 	end
 	if not remote("code") then flog("code remote missing"); return false end
-	local list, seen = codeCandidates(safe, model)
-	flog(("%s: %d code candidate(s)%s"):format(label, #list, #list > 0 and (": " .. table.concat(list, " ", 1, math.min(#list, 8))) or " (see feyzi_keypad_dump.txt)"))
-	for n, code in ipairs(list) do
-		if n > 12 then break end
-		check()
-		grants[model] = nil
-		say(("%s: typing %s"):format(label, code))
-		if (model:GetAttribute("Input") or "") ~= "" then fire("code", model, ""); task.wait(0.15) end
-		typeCode(model, code)
-		local t = os.clock()
-		while not grants[model] and os.clock() - t < 0.8 do check(); task.wait(0.05) end
-		if grants[model] then
-			flog(("%s: code %s accepted (%s)"):format(label, code, seen[code].where))
-			-- the recorded run: the game sends the code-done call ~1.5 s after the grant, the safe opens 0.5 s later
-			t = os.clock()
-			while not isOpen(safe) and os.clock() - t < 1.7 do check(); task.wait(0.1) end
-			if not isOpen(safe) then fire("submit") end
-			t = os.clock()
-			while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
-			if isOpen(safe) then flog(label .. ": opened"); return true end
-			flog(label .. ": granted but still shut")
-			return false
+	local tried = {}
+	-- the sticky note of a far room (the office is one floor up) streams in late: scan again up to 3 times, trying only new numbers
+	for round = 1, 3 do
+		if round > 1 then say(label .. ": no code worked yet, looking for the sticky note again"); task.wait(1.3) end
+		local list, seen = codeCandidates(safe, model)
+		flog(("%s: %d code candidate(s)%s"):format(label, #list, #list > 0 and (": " .. table.concat(list, " ", 1, math.min(#list, 8))) or " (see feyzi_keypad_dump.txt)"))
+		for n, code in ipairs(list) do
+			if n > 12 then break end
+			if not tried[code] then
+				tried[code] = true
+				check()
+				grants[model] = nil
+				say(("%s: typing %s"):format(label, code))
+				if (model:GetAttribute("Input") or "") ~= "" then fire("code", model, ""); task.wait(0.15) end
+				typeCode(model, code)
+				local t = os.clock()
+				while not grants[model] and os.clock() - t < 0.8 do check(); task.wait(0.05) end
+				if grants[model] then
+					flog(("%s: code %s accepted (%s)"):format(label, code, seen[code].where))
+					-- the recorded run: the game sends the code-done call ~1.5 s after the grant, the safe opens 0.5 s later
+					t = os.clock()
+					while not isOpen(safe) and os.clock() - t < 1.7 do check(); task.wait(0.1) end
+					if not isOpen(safe) then fire("submit") end
+					t = os.clock()
+					while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
+					if isOpen(safe) then flog(label .. ": opened"); return true end
+					flog(label .. ": granted but still shut")
+					return false
+				end
+			end
 		end
 	end
 	flog(label .. ": no code worked. " .. keypadReport(pad, safe))
