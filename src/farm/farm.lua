@@ -1798,6 +1798,9 @@ local function useKeypadInner(pad, safe, label)
 		say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
 	end
 	if not remote("code") then flog("code remote missing"); return false end
+	-- the body just came up from under the floor: the server has to see it at the keypad before a code is read from it (the office code typed
+	-- 0.0 s after the walk was ignored, the storage one 1+ s later worked)
+	if Farm.Hide then local ts = os.clock(); while os.clock() - ts < 1.4 do check(); task.wait(0.05) end end
 	pcall(watchGrants) -- re-arm: a grant that arrives while this is not hooked (script reloaded, remote learned late) is lost and the safe never opens
 	keypadEvents = {}
 	local tried = {}
@@ -1815,8 +1818,8 @@ local function useKeypadInner(pad, safe, label)
 		flog(("%s: %d code candidate(s)%s"):format(label, #list, #list > 0 and (": " .. table.concat(list, " ", 1, math.min(#list, 8))) or " (see feyzi_keypad_dump.txt)"))
 		for n, code in ipairs(list) do
 			if n > 12 then break end
-			if not tried[code] then
-				tried[code] = true
+			if (tried[code] or 0) < 2 then
+				tried[code] = (tried[code] or 0) + 1
 				check()
 				grants[model] = nil
 				say(("%s: typing %s"):format(label, code))
@@ -1844,7 +1847,7 @@ local function useKeypadInner(pad, safe, label)
 	return false
 end
 local function useKeypad(pad, safe, label)
-	keypadHide = Farm.Hide and not keypadHideOff
+	keypadHide = false -- v1.9.29: typed from under the floor the server granted nothing (16:18, 8965 right, no grant); above ground it was granted at once
 	local ok, r = pcall(useKeypadInner, pad, safe, label)
 	keypadHide = false
 	if not ok then error(r, 0) end
