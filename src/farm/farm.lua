@@ -20,7 +20,7 @@ local Util = __import("client/utility")
 
 local Farm = {
 	Running = false, Info = "idle",
-	Bank = true, Club = true, Storage = true, Office = true,
+	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
@@ -1637,6 +1637,100 @@ JOBS.club = { name = "Club · safe", run = function()
 	if errMsg then error(errMsg, 0) end
 end }
 
+-- CASH REGISTERS (everything tagged "Cash Register": gas stations, shops). Read from the game: each one carries Health / MaxHealth (48),
+-- HitTimeout, MoneyDropAmount and TimedOut (true while it is on its ~9 min cooldown). Robbing = punching it (the same "hit" call as the bank
+-- doors) until it breaks, then picking up the money it drops. NOT measured with a spy yet: the punch count and the drop pickup are untested.
+local function registerPos(r)
+	if r:IsA("Model") then return r:GetPivot().Position end
+	if r:IsA("BasePart") then return r.Position end
+	local p = r:FindFirstChildWhichIsA("BasePart", true)
+	return p and p.Position
+end
+local function registerKey(r)
+	local p = registerPos(r)
+	return "reg:" .. (p and ("%d,%d,%d"):format(p.X, p.Y, p.Z) or r:GetFullName())
+end
+local function registerList()
+	local out = {}
+	local me = (pin and pin.Position) or (hrp() and hrp().Position)
+	for _, r in ipairs(CS:GetTagged("Cash Register")) do
+		local p = registerPos(r)
+		if p and p.Y > -3 and r:GetAttribute("TimedOut") ~= true and (r:GetAttribute("Health") or 1) > 0 and not coolActive(registerKey(r)) then
+			out[#out + 1] = { inst = r, pos = p, d = me and (p - me).Magnitude or 0 }
+		end
+	end
+	table.sort(out, function(a, b) return a.d < b.d end)
+	return out
+end
+local function lootDrops(secs)
+	local t = os.clock()
+	while os.clock() - t < secs do
+		check()
+		if Loot.Run(true) then
+			task.wait(0.1)
+			while Loot.Busy do check(); task.wait(0.1) end
+		else
+			task.wait(0.3)
+		end
+	end
+end
+local function robRegister(entry)
+	local r, pos = entry.inst, entry.pos
+	if not seated() then enterCar() end
+	fly(ground(pos, 6), "Register")
+	leaveCar()
+	local part = r:IsA("BasePart") and r or r:FindFirstChildWhichIsA("BasePart", true)
+	local stand = part and standNear(part, 3, r) or (pos - Vector3.new(0, 3, 0))
+	walk(stand, "Register: to the register", 75, true)
+	say("Register: punching it")
+	local broke = false
+	for n = 1, 30 do
+		check()
+		if pin then
+			local look = Vector3.new(pos.X - pin.Position.X, 0, pos.Z - pin.Position.Z)
+			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
+		end
+		fire("hit")
+		task.wait(0.4)
+		if r:GetAttribute("TimedOut") == true or (r:GetAttribute("Health") or 1) <= 0 then
+			flog(("Register: broke after %d punches"):format(n))
+			broke = true
+			break
+		end
+	end
+	if not broke then flog(("Register: still intact after 30 punches (Health=%s, TimedOut=%s)"):format(tostring(r:GetAttribute("Health")), tostring(r:GetAttribute("TimedOut")))) end
+	coolMark(registerKey(r)) -- tried once: not again this server for 10 min whatever happened
+	task.wait(0.3)
+	lootDrops(broke and 4 or 1)
+	enterCar()
+end
+JOBS.registers = { name = "Cash registers", run = function()
+	local done, t0 = 0, os.clock()
+	local errs = {}
+	while done < 15 and os.clock() - t0 < 420 do
+		check()
+		local list = registerList()
+		if #list == 0 then break end
+		local ok, err = pcall(robRegister, list[1])
+		if not ok then
+			if err == Stop or err == Dead then error(err, 0) end
+			flog("register failed: " .. tostring(err))
+			coolMark(registerKey(list[1].inst))
+			errs[#errs + 1] = tostring(err)
+			if not seated() then
+				local ok2, e2 = pcall(enterCar)
+				if not ok2 then
+					if e2 == Stop or e2 == Dead then error(e2, 0) end
+					error("stuck: " .. tostring(e2), 0)
+				end
+			end
+		end
+		done = done + 1
+	end
+	flog(("registers: %d tried"):format(done))
+	if done == 0 then return "skip" end
+end }
+
 local function nearestDealer()
 	local root = path("Spawned", "Dealer")
 	local h = hrp()
@@ -2028,6 +2122,7 @@ local function robbable()
 	end
 	if Farm.Bank and bankReady() ~= false and not coolActive("bank") then n = n + 1 end
 	if Farm.Club and robbedState("Robberies", "Club Robbery", "Club") ~= true and not coolActive("club") then n = n + 1 end
+	if Farm.Registers and #registerList() > 0 then n = n + 1 end
 	return n
 end
 -- the car under the map (parked) comes back up onto the street before the next job
@@ -2087,8 +2182,9 @@ local function runOnce()
 			end
 		end
 	end
+	if Farm.Registers and #registerList() > 0 then plan[#plan + 1] = { job = JOBS.registers } end -- after the main three, before hiding
 	local robJobs = 0
-	for _, p in ipairs(plan) do if p.job == JOBS.jeweler or p.job == JOBS.bank or p.job == JOBS.club then robJobs = robJobs + 1 end end
+	for _, p in ipairs(plan) do if p.job == JOBS.jeweler or p.job == JOBS.bank or p.job == JOBS.club or p.job == JOBS.registers then robJobs = robJobs + 1 end end
 	Farm.LastRobJobs = robJobs
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
