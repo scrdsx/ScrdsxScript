@@ -2018,9 +2018,21 @@ end }
 JOBS.club = { name = "Club · safe", run = function()
 	if not seated() then enterCar() end
 	fly(ground(ROUTE.clubCar, 6), "Club")
-	leaveCar()
 	local club = waitPath(6, "Robberies", "Club Robbery", "Club")
 	if not club then error("club not loaded", 0) end
+	do
+		-- the plan was made from far away where the club is not loaded ("Club: not loaded" counted as ready: a bomb was bought, thrown and
+		-- blown at a safe somebody else had already robbed). It is loaded now: look before anything is thrown.
+		local a = {}
+		for k, v in pairs(club:GetAttributes()) do if type(v) ~= "string" or #v < 40 then a[#a + 1] = k .. "=" .. tostring(v) end end
+		table.sort(a)
+		flog("Club: arrived, safe " .. table.concat(a, ","))
+		if robbedState("Robberies", "Club Robbery", "Club") == true or club:GetAttribute("Destroyed") == true or club:GetAttribute("Opened") == true then
+			flog("Club: already robbed on this server: skipping it, no bomb thrown")
+			return
+		end
+	end
+	leaveCar()
 	local errMsg
 	route(ROUTE.clubIn, "Club: to the safe")
 	if not anyEnabled(club) then
@@ -2191,7 +2203,10 @@ local function robRegister(entry)
 			if cam and mp then
 				camWas = camWas or cam.CameraType
 				cam.CameraType = Enum.CameraType.Scriptable
-				cam.CFrame = CFrame.lookAt(mp.Position + Vector3.new(0, 1.5, 0), tg.face)
+				-- behind and above the body, not at its head (the body stands inside the counter: the camera was inside the mesh)
+				local lk = Vector3.new(tg.face.X - mp.Position.X, 0, tg.face.Z - mp.Position.Z)
+				lk = lk.Magnitude > 0.1 and lk.Unit or Vector3.new(0, 0, 1)
+				cam.CFrame = CFrame.lookAt(mp.Position - lk * 7 + Vector3.new(0, 3.5, 0), tg.face)
 			end
 		end)
 		do
