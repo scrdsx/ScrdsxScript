@@ -1226,6 +1226,21 @@ local function waitHeld(secs)
 	end
 	return nil
 end
+-- the last things the server pushed at us (not the per-second spam), logged when a bomb throw is rejected: the server's own answer
+local recentIn = {}
+local IN_SPAM = { ["89da40d8"] = true, ["bc6b0067"] = true, ["c61b57d9"] = true, ["60216f7b"] = true }
+local function noteIncoming(name, a, b, c)
+	local id = name:sub(1, 8)
+	if IN_SPAM[id] then return end
+	local function sh(v) local t = tostring(v); return #t > 40 and t:sub(1, 40) or t end
+	recentIn[#recentIn + 1] = { at = os.clock(), text = ("%s(%s,%s,%s)"):format(id, sh(a), sh(b), sh(c)) }
+	if #recentIn > 40 then table.remove(recentIn, 1) end
+end
+local function incomingSince(t0)
+	local out = {}
+	for _, e in ipairs(recentIn) do if e.at >= t0 then out[#out + 1] = e.text end end
+	return #out > 0 and table.concat(out, " ", 1, math.min(#out, 8)) or "nothing"
+end
 -- what the game thinks you carry, for the log when equipping fails
 local function bombReport()
 	local _, readable = countItem("bomb")
@@ -1299,7 +1314,7 @@ end
 -- No answer = rejected, so it is logged with the tool's state and thrown again (re-equipped, longer wait after equipping:
 -- the recorded throw came 0.9 s after the tool was in the hand).
 local function throwBomb(at, label)
-	for attempt = 1, 3 do
+	for attempt = 1, 5 do
 		check()
 		local tool = holdBomb()
 		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
@@ -1365,10 +1380,18 @@ local function throwBomb(at, label)
 			return
 		end
 		flog(label .. ": the server did not take the throw: " .. bombReport())
+		flog(("%s: target %.0f,%.0f,%.0f; server pushed meanwhile: %s"):format(label, at.X, at.Y, at.Z, incomingSince(Farm.ThrowAt or 0)))
 		pcall(function() hum():UnequipTools() end)
-		task.wait(0.5)
+		-- a rejected throw with the right position and tool is most likely a cooldown / state check on the server: wait it out
+		-- instead of hammering (the bank throw 80 s earlier was taken, the club's was not)
+		local waitFor = attempt == 1 and 8 or 15
+		if attempt < 5 then
+			flog(("%s: waiting %d s before throw %d"):format(label, waitFor, attempt + 1))
+			local w = os.clock()
+			while os.clock() - w < waitFor do check(); task.wait(0.2) end
+		end
 	end
-	error("the bomb throw was rejected 3 times (see the log)", 0)
+	error("the bomb throw was rejected 5 times (see the log)", 0)
 end
 -- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
@@ -1471,6 +1494,7 @@ local function watchGrants()
 	for _, d in ipairs(home:GetChildren()) do
 		if d:IsA("RemoteEvent") then
 			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
+				pcall(noteIncoming, d.Name, a, b, c)
 				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and #keypadEvents < 20 then keypadEvents[#keypadEvents + 1] = ("%s(%s,%s)"):format(d.Name:sub(1, 8), tostring(b), tostring(c)) end
 				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock()
 				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock()
