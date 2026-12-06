@@ -1734,6 +1734,20 @@ function Farm.Start()
 	changed()
 	task.spawn(function()
 		findData()
+		-- started while the car is still under the map (parked there earlier): bring it up onto the street first, standing still
+		local m0 = car()
+		if m0 and m0:GetPivot().Position.Y < -2 then
+			local p0 = m0:GetPivot().Position
+			local up = ground(Vector3.new(p0.X, 100, p0.Z), 0) + Vector3.new(0, 4, 0)
+			flog(("start under the map at (%.0f,%.0f,%.0f): surfacing to y=%.0f"):format(p0.X, p0.Y, p0.Z, up.Y))
+			startLoops()
+			noclip = true
+			holdCar = CFrame.new(up) * levelYaw(m0:GetPivot())
+			task.wait(0.4)
+			holdCar = nil
+			for _, pt in ipairs(partsOf(m0)) do pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end
+			task.wait(0.3)
+		end
 		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
 		repeat
 			local ok, err = pcall(runOnce)
