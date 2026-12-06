@@ -534,10 +534,15 @@ local function leaveCar()
 	pin = r and r.CFrame or nil
 end
 -- slide to `to` (feet position) in a straight line through walls, then stay pinned there
-local function walk(to, label)
+local function restoreCollide()
+	noclip = false
+	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
+	collideWas = {}
+end
+local function walk(to, label, speed, solid)
 	check()
 	startLoops()
-	noclip = true
+	if solid then restoreCollide() else noclip = true end
 	local r = hrp()
 	if not r then error("no character", 0) end
 	local goal = to + Vector3.new(0, 3, 0)
@@ -546,7 +551,7 @@ local function walk(to, label)
 	O.Tracer(goal)
 	if label then say(label) end
 	if dist > 150 then flog(("long walk: %.0f st from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f)"):format(dist, from.X, from.Y, from.Z, goal.X, goal.Y, goal.Z)) end
-	local t0, dur = os.clock(), dist / math.max(Farm.FootSpeed, 1)
+	local t0, dur = os.clock(), dist / math.max(speed or Farm.FootSpeed, 1)
 	local face = Vector3.new(goal.X - from.X, 0, goal.Z - from.Z)
 	local rot = face.Magnitude > 0.1 and CFrame.lookAt(Vector3.zero, face.Unit) or (pin and pin.Rotation or CFrame.identity)
 	while true do
@@ -563,9 +568,7 @@ end
 -- put the body back on solid ground: the routes run with noclip, which leaves the humanoid in Freefall at the throw spot; the
 -- clean recorded runs threw standing (state Running, v=0), mine threw falling and the bomb never reached the door
 local function standSolid()
-	noclip = false
-	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
-	collideWas = {}
+	restoreCollide()
 	local h = hum()
 	local t = os.clock()
 	while h and os.clock() - t < 1 do
@@ -614,10 +617,12 @@ local function seatAt(pathList)
 	local h = hum()
 	if h and h.SeatPart then h.Sit = false; h.Jump = true; task.wait(0.2) end
 end
-local function route(steps, label)
+-- speed / solid: the other script's recorded routes are followed at ~75 st/s with the body solid (state Running, no noclip), and
+-- only the first step is announced (59 log lines per route otherwise)
+local function route(steps, label, speed, solid)
 	for i, st in ipairs(steps) do
 		check()
-		walk(st[1] - Vector3.new(0, 3, 0), label and (("%s (%d/%d)"):format(label, i, #steps)) or nil)
+		walk(st[1] - Vector3.new(0, 3, 0), label and (i == 1 or not speed) and (("%s (%d/%d)"):format(label, i, #steps)) or nil, speed, solid)
 		if st.sit then seatAt(st.sit) end
 	end
 end
@@ -1014,7 +1019,7 @@ local function walkCover(cover, at, label, text, delay)
 			task.wait()
 		end
 	end)
-	local ok, err = pcall(walk, cover - Vector3.new(0, 3, 0), text)
+	local ok, err = pcall(walk, cover - Vector3.new(0, 3, 0), text, 75, true) -- their run back to the cover: ~75 st/s, solid
 	pcall(task.cancel, watcher)
 	if not ok then error(err, 0) end
 	blow()
@@ -1265,14 +1270,57 @@ local ROUTE = {
 	-- bank: the car lands on the roof, you walk down the side and in through the back corridor (recorded 2026-12-06, big run)
 	bankCar = V(-1206.2, 57.3, 3122.2),
 	-- straight from the roof to the bomb spot (the walk goes through walls); the recorded way round the outside is not needed
-	bankIn = { { V(-1243.1, 7.7, 3143.3) } },
-	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3183.0), -- 40 st behind the thrower down the recorded -Z line (the club recording survived 39 st; every run with a cover 59+ st away left the safe shut)
+	-- THE OTHER SCRIPT'S BANK MOVEMENT, sampled every ~0.1 s from the clean 116 s run (07:16 spy, 0 teleports back): off the roof along
+	-- the outside, down to the street, round the building and in down the corridor to the throw spot, facing -Z the whole way in
+	bankIn = {
+		{ V(-1209.8, 60.6, 3122.2) }, { V(-1209.8, 59.8, 3126.0) }, { V(-1208.7, 59.7, 3130.9) },
+		{ V(-1207.2, 59.6, 3137.6) }, { V(-1205.4, 59.7, 3145.7) }, { V(-1203.4, 59.7, 3154.3) },
+		{ V(-1201.7, 59.5, 3161.9) }, { V(-1200.2, 59.4, 3168.8) }, { V(-1198.9, 60.3, 3174.3) },
+		{ V(-1198.3, 60.4, 3177.0) }, { V(-1197.9, 58.8, 3177.5) }, { V(-1196.4, 54.9, 3178.8) },
+		{ V(-1193.8, 47.6, 3181.0) }, { V(-1191.5, 40.9, 3183.0) }, { V(-1188.7, 32.9, 3185.5) },
+		{ V(-1186.9, 27.8, 3187.1) }, { V(-1184.9, 25.4, 3187.9) }, { V(-1181.3, 20.6, 3188.5) },
+		{ V(-1176.4, 14.2, 3189.3) }, { V(-1171.4, 7.7, 3190.2) }, { V(-1169.3, 5.4, 3190.5) },
+		{ V(-1169.2, 5.5, 3188.1) }, { V(-1168.8, 7.3, 3180.5) }, { V(-1168.7, 7.7, 3176.9) },
+		{ V(-1168.8, 7.7, 3171.9) }, { V(-1168.9, 7.7, 3167.3) }, { V(-1169.0, 7.7, 3159.7) },
+		{ V(-1169.2, 7.8, 3152.0) }, { V(-1169.4, 7.7, 3143.8) }, { V(-1169.6, 7.8, 3135.9) },
+		{ V(-1169.7, 7.8, 3128.7) }, { V(-1169.9, 7.8, 3122.5) }, { V(-1169.9, 7.8, 3118.3) },
+		{ V(-1170.0, 7.8, 3116.0) }, { V(-1173.0, 7.8, 3115.6) }, { V(-1179.1, 7.8, 3115.6) },
+		{ V(-1187.4, 7.7, 3115.6) }, { V(-1194.5, 7.6, 3115.6) }, { V(-1199.0, 7.7, 3115.6) },
+		{ V(-1199.8, 7.7, 3117.8) }, { V(-1199.7, 7.7, 3122.8) }, { V(-1199.6, 7.6, 3129.1) },
+		{ V(-1199.5, 7.7, 3137.0) }, { V(-1199.3, 7.6, 3146.0) }, { V(-1199.2, 7.7, 3153.7) },
+		{ V(-1199.1, 7.7, 3158.9) }, { V(-1199.0, 7.8, 3162.3) }, { V(-1201.5, 7.8, 3163.0) },
+		{ V(-1206.9, 7.8, 3163.3) }, { V(-1214.3, 7.8, 3163.8) }, { V(-1222.6, 7.8, 3164.3) },
+		{ V(-1230.5, 7.8, 3164.7) }, { V(-1237.5, 7.8, 3165.1) }, { V(-1241.7, 7.8, 3165.4) },
+		{ V(-1243.3, 7.8, 3165.5) }, { V(-1243.3, 7.8, 3162.6) }, { V(-1243.2, 7.7, 3156.0) },
+		{ V(-1243.1, 7.7, 3147.2) }, { V(-1243.1, 7.7, 3143.3) },
+	},
+	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3165.5), -- their cover, 22.7 st behind the thrower (they detonate 1.05 s after the throw, you stand here, hp stayed 100)
 	-- loot stops (each picks up everything within 10 st), the two punch spots, and what is looted after each door
 	bankVaultLoot = { V(-1243.6, 7.8, 3136.8), V(-1244.0, 7.7, 3130.4), V(-1247.3, 7.7, 3125.0), V(-1250.0, 7.7, 3120.7) },
 	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
 	bankDoor1Back = V(-1241.3, 7.7, 3123.5),
 	bankDoor2 = V(-1246.9, 7.6, 3114.2), bankDoor2Loot = { V(-1246.4, 9.0, 3111.2), V(-1246.5, 7.7, 3102.9), V(-1245.9, 7.7, 3099.4), V(-1235.0, 7.6, 3100.6) },
-	bankOut = { { V(-1210.6, 59.7, 3122.5) } },
+	-- their way back: along the corridor, round the outside, up onto the roof and into the car
+	bankOut = {
+		{ V(-1241.6, 7.8, 3165.4) }, { V(-1236.7, 7.8, 3165.1) }, { V(-1229.5, 7.8, 3164.7) },
+		{ V(-1220.9, 7.8, 3164.2) }, { V(-1212.7, 7.8, 3163.7) }, { V(-1205.4, 7.8, 3163.2) },
+		{ V(-1200.7, 7.8, 3163.0) }, { V(-1199.1, 7.8, 3162.9) }, { V(-1199.1, 7.7, 3158.0) },
+		{ V(-1199.2, 7.6, 3151.9) }, { V(-1199.3, 7.7, 3143.7) }, { V(-1199.5, 7.7, 3134.2) },
+		{ V(-1199.6, 7.7, 3125.8) }, { V(-1199.8, 7.7, 3118.5) }, { V(-1199.8, 7.7, 3115.9) },
+		{ V(-1193.8, 7.7, 3115.6) }, { V(-1185.9, 7.7, 3115.6) }, { V(-1177.6, 7.8, 3115.6) },
+		{ V(-1171.9, 7.8, 3115.6) }, { V(-1170.0, 7.8, 3115.6) }, { V(-1170.0, 7.8, 3117.1) },
+		{ V(-1169.9, 7.8, 3121.2) }, { V(-1169.8, 7.8, 3126.6) }, { V(-1169.6, 7.8, 3133.5) },
+		{ V(-1169.4, 7.7, 3141.5) }, { V(-1169.3, 7.7, 3149.7) }, { V(-1169.1, 7.8, 3157.3) },
+		{ V(-1168.9, 7.7, 3164.4) }, { V(-1168.8, 7.7, 3170.2) }, { V(-1168.7, 7.7, 3174.3) },
+		{ V(-1168.7, 7.7, 3176.6) }, { V(-1169.0, 6.2, 3184.8) }, { V(-1169.3, 5.4, 3190.4) },
+		{ V(-1173.6, 10.3, 3189.8) }, { V(-1178.4, 16.0, 3189.0) }, { V(-1183.1, 21.5, 3188.2) },
+		{ V(-1186.0, 26.6, 3187.7) }, { V(-1187.5, 30.4, 3186.5) }, { V(-1189.6, 35.7, 3184.7) },
+		{ V(-1192.5, 43.6, 3182.2) }, { V(-1195.0, 50.3, 3180.0) }, { V(-1197.1, 56.3, 3178.1) },
+		{ V(-1198.2, 60.2, 3177.1) }, { V(-1199.0, 59.7, 3174.0) }, { V(-1200.1, 59.8, 3169.2) },
+		{ V(-1201.7, 59.7, 3162.1) }, { V(-1203.4, 59.6, 3154.3) }, { V(-1205.4, 59.7, 3145.5) },
+		{ V(-1207.2, 59.7, 3137.6) }, { V(-1208.8, 59.7, 3130.5) }, { V(-1209.9, 59.7, 3125.5) },
+		{ V(-1210.5, 59.7, 3122.8) }, { V(-1203.3, 62.8, 3122.2) },
+	},
 }
 
 local function robSafe(name, label)
@@ -1423,7 +1471,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	leaveCar()
 	local bank = waitPath(6, "Robberies", "BankRobbery")
 	if not bank then error("bank not loaded", 0) end
-	route(ROUTE.bankIn, "Bank: to the vault")
+	route(ROUTE.bankIn, "Bank: to the vault (their route)", 75, true)
 	local vaultDoor = bank:FindFirstChild("VaultDoor")
 	local errMsg
 	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
@@ -1455,7 +1503,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 			if not open then break end
 		end
 	end
-	route(ROUTE.bankOut, "Bank: back to the car")
+	route(ROUTE.bankOut, "Bank: back to the car (their route)", 75, true)
 	enterCar()
 	if errMsg then error(errMsg, 0) end
 end }
