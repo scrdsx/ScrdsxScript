@@ -1577,6 +1577,17 @@ local function lootNear(folder, label, maxSecs)
 	end
 	return not anyEnabled(folder)
 end
+-- the game punches with the F key: its own handler plays the swing and only then tells the server, and the server only damages things for a
+-- real swing (found with punch_probe in v0.16.5; a bare "hit" remote call does nothing: 8 punches, Health 48 -> 48 in the 1.8.1 run)
+local VIM = game:GetService("VirtualInputManager")
+local function punchKey()
+	local ok = pcall(function()
+		VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+		task.wait(0.06)
+		VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+	end)
+	if not ok then fire("hit") end
+end
 -- punch the bank's "Destroyable Door" nearest to `spot` until it reports Opened (measured: 5-7 punches ~0.5 s apart)
 local function punchDoor(bank, spot, label)
 	local door, dd, center
@@ -1599,20 +1610,21 @@ local function punchDoor(bank, spot, label)
 		local flat = Vector3.new(spot.X - center.X, 0, spot.Z - center.Z)
 		if flat.Magnitude > 0.5 then stand = Vector3.new(center.X, spot.Y, center.Z) + flat.Unit * 3.5 end
 	end
-	walk(stand - Vector3.new(0, 3, 0), label .. ": to the door")
+	pcall(function() local h = hum(); if h then h:UnequipTools() end end)
+	walk(stand - Vector3.new(0, 3, 0), label .. ": to the door", 75, true)
 	if not door then flog(label .. ": door not found, punching anyway") end
 	say(label .. ": breaking the door")
-	for n = 1, 16 do
+	for n = 1, 14 do
 		check()
 		if center and pin then
 			local look = Vector3.new(center.X - pin.Position.X, 0, center.Z - pin.Position.Z)
 			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
 		end
-		fire("hit")
-		task.wait(0.5)
+		punchKey() -- the bare hit remote did nothing (16 punches, door shut): only the game's own swing counts
+		task.wait(0.62)
 		if door and door:GetAttribute("Opened") == true then flog(("%s: door open after %d punches"):format(label, n)); return true end
 	end
-	flog(label .. ": door still shut after 16 punches")
+	flog(label .. ": door still shut after 14 punches")
 	return door == nil
 end
 
@@ -1645,15 +1657,26 @@ JOBS.bank = { name = "Bank · vault", run = function()
 		-- (blast -> in the car) took them 17 s; the police arrive while you stand in the bank, so it is time-boxed the same way
 		local tBlast = os.clock()
 		route(ROUTE.bankLootIn, "Bank: to the loot (their route)", 75, true)
-		lootHere(bank, "Bank", 5.7, true) -- they stood here 5.7 s (17.04-22.76 s of the spy run)
-		-- then their second stop at the first door (22.76-23.4 s), back to the vault end (23.4-23.6 s), and out along the corridor
-		route(ROUTE.bankLoot2, "Bank: second loot stop (their route)", 75, true)
-		lootHere(bank, "Bank", 2.2, true)
-		route(ROUTE.bankLoot3, "Bank: third loot stop (their route)", 75, true)
-		lootHere(bank, "Bank", 1.6, true)
-		if os.clock() - tBlast < 20 then
-			route(ROUTE.bankLootOut, "Bank: out of the vault (their route)", 75, true)
+		lootHere(bank, "Bank", 5.7) -- they stood here 5.7 s (17.04-22.76 s of the spy run); only piles within 10 st: starting all 23 at once got 3
+		-- the rest lies behind the two "Destroyable Door"s (the earlier recorded big run punched them): F-key punches, then loot stops in each room.
+		-- time-boxed: the police come while you stand in the bank
+		local function lootStops(list, label)
+			for _, p in ipairs(list) do
+				if os.clock() - tBlast > 75 or not anyEnabled(bank) then return end
+				walk(p - Vector3.new(0, 3, 0), label .. ": loot stop", 75, true)
+				lootHere(bank, label, 2.6)
+			end
 		end
+		if anyEnabled(bank) and os.clock() - tBlast < 40 then
+			local open1 = punchDoor(bank, ROUTE.bankDoor1, "Bank door 1")
+			if open1 then lootStops(ROUTE.bankDoor1Loot, "Bank door 1") end
+			if anyEnabled(bank) and os.clock() - tBlast < 55 then
+				walk(ROUTE.bankDoor1Back - Vector3.new(0, 3, 0), "Bank: back to the vault", 75, true)
+				local open2 = punchDoor(bank, ROUTE.bankDoor2, "Bank door 2")
+				if open2 then lootStops(ROUTE.bankDoor2Loot, "Bank door 2") end
+			end
+		end
+		route(ROUTE.bankLootOut, "Bank: out of the vault (their route)", 75, true)
 	end
 	route(ROUTE.bankOut, "Bank: back to the car (their route)", 75, true)
 	enterCar()
@@ -1744,17 +1767,6 @@ local function lootDrops(secs)
 			task.wait(0.3)
 		end
 	end
-end
--- the game punches with the F key: its own handler plays the swing and only then tells the server, and the server only damages things for a
--- real swing (found with punch_probe in v0.16.5; a bare "hit" remote call does nothing: 8 punches, Health 48 -> 48 in the 1.8.1 run)
-local VIM = game:GetService("VirtualInputManager")
-local function punchKey()
-	local ok = pcall(function()
-		VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-		task.wait(0.06)
-		VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-	end)
-	if not ok then fire("hit") end
 end
 local function robRegister(entry)
 	local r, pos = entry.inst, entry.pos
