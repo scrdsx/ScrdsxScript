@@ -28,7 +28,7 @@ local Farm = {
 	-- body where the car landed and the club bomb flew from the roof. Root is 3 st above the feet, so 4.5 = root 1.5 under the floor.
 	Hide = true, HideWalk = 4.5, HideLoot = 4.5, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
-	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
+	Lift = 300, Climb = 0.85, MaxClimb = 800, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
 }
 
@@ -463,9 +463,11 @@ local holdCar, pin -- CFrames, or nil
 -- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
 -- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
 local walking, lootHideOff, parkHold = false, false, false
+local hideSuspend = false -- getting into the car happens on the surface
 local keypadHide, keypadHideOff = false, false -- typing the safe code from under the floor (falls back to above ground when nothing is granted)
 local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
 local function hideOffset()
+	if hideSuspend then return 0 end
 	if parkHold then return 60 end -- parked: the body waits out the wanted level far under the map
 	if not Farm.Hide then return 0 end
 	if walking then return Farm.HideWalk end
@@ -683,7 +685,9 @@ fly = function(dest, label)
 	local rot = levelYaw(m:GetPivot())
 	local from = m:GetPivot().Position
 	local flat = Vector3.new(dest.X - from.X, 0, dest.Z - from.Z)
-	local top = from.Y + math.max(Farm.Lift, flat.Magnitude * Farm.Climb)
+	-- the height is capped: every flight that threw the character out (1855, 1926, 1989, 2200 st) climbed to 1600-1700 st, and the thrown-out
+	-- events came while high up (hop 7/7, descent at y 1091 and 491); flights that stayed under ~940 st of climb never lost anybody
+	local top = from.Y + math.min(math.max(Farm.Lift, flat.Magnitude * Farm.Climb), Farm.MaxClimb)
 	local over = dest + Vector3.new(0, 30, 0)
 	O.Path({ from, Vector3.new(from.X, top, from.Z), over, dest }, dest)
 	O.Tracer(nil)
@@ -995,7 +999,7 @@ local function route(steps, label, speed, solid)
 		if st.sit then seatAt(st.sit) end
 	end
 end
-local function enterCar()
+local function enterCarInner()
 	check()
 	if Farm.Tween then return end -- on foot: no car needed
 	local s = seat()
@@ -1071,6 +1075,12 @@ local function enterCar()
 	pin = nil
 	if not seated() then error("could not get back in the car (sit in it and press Start again)", 0) end
 	noclip = false
+end
+local function enterCar()
+	hideSuspend = true
+	local ok, err = pcall(enterCarInner)
+	hideSuspend = false
+	if not ok then error(err, 0) end
 end
 
 -- robbing ----------------------------------------------------------------------------------------------------------------------
