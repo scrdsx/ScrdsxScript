@@ -1967,7 +1967,7 @@ local function runOnce()
 	Farm.LastRobJobs = robJobs
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
-	local doPark = Farm.Park and not (robJobs == 0 and Farm.Hop and (live.wanted or 0) < 0.5)
+	local doPark = Farm.Park and not Farm.Hop -- hopping leaves the server anyway
 	if doPark then names[#names + 1] = "Park under the map" end
 	O.SetSteps(names)
 	O.Begin()
@@ -2105,13 +2105,11 @@ function Farm.Start()
 			if not retry then
 				if not ok then break end
 				notify("Autofarm: run finished", "success")
-				if Farm.Hop and (Farm.LastRobJobs or 0) == 0 then
-					-- wait out the wanted level first (parked under the map when there was one), then change server
-					local t = os.clock()
-					while alive() and (live.wanted or 0) >= 0.5 and os.clock() - t < 600 do
-						say(("waiting for the wanted level to drop (%.1f)"):format(live.wanted or 0))
-						task.wait(2)
-					end
+				if Farm.Hop then
+					-- everything this server had is robbed (or was closed): straight to a fresh server, the loader is queued and
+					-- the farm starts there by itself (the wanted level is per server, no need to wait it out)
+					flog(("run done (%d robbery job(s)): server hop"):format(Farm.LastRobJobs or 0))
+					task.wait(1.5)
 					if alive() then hopServer() end
 					break
 				end
