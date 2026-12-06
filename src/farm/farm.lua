@@ -1758,7 +1758,7 @@ local VIM = game:GetService("VirtualInputManager")
 -- Which input lands a punch is not certain: the plain hit remote was what punched in the recorded runs (5-7 punches opened a door when the
 -- player stood close enough), the F key / a click go through the game's own swing. Remote first; punchNext() moves on to the next
 -- method when a batch of punches changed nothing (the callers decide that from the door / register state).
-local punchIdx = 1
+local punchIdx = 2 -- F key first: it opened both bank doors in the last runs, the bare hit remote changed nothing in 8 punches
 local METHOD_NAMES = { "hit remote", "F key", "mouse click", "mouse1click", "E key" }
 local function punchNext()
 	punchIdx = punchIdx % #METHOD_NAMES + 1
@@ -1851,9 +1851,27 @@ end
 JOBS.bank = { name = "Bank · vault", run = function()
 	if not seated() then enterCar() end
 	fly(ground(ROUTE.bankCar, 6), "Bank")
-	leaveCar()
 	local bank = waitPath(6, "Robberies", "BankRobbery")
 	if not bank then error("bank not loaded", 0) end
+	do
+		-- the plan was made from far away, where the vault is not loaded yet (it said "not loaded" and the run threw a bomb at a bank that was
+		-- on cooldown). Now it is loaded: the vault's Enabled flag and the two indicator lights (green on = can be robbed, red on = locked)
+		local t0 = os.clock()
+		while not bank:FindFirstChild("VaultDoor") and os.clock() - t0 < 3 do task.wait(0.2) end
+		local g = bank:FindFirstChild("LightGreen")
+		local gl = g and g:FindFirstChildWhichIsA("Light")
+		local rd = bank:FindFirstChild("LightRed")
+		local rl = rd and rd:FindFirstChildWhichIsA("Light")
+		local vd = bank:FindFirstChild("VaultDoor")
+		flog(("Bank: arrived, vault Enabled=%s Opened=%s, green light %s, red light %s"):format(tostring(vd and vd:GetAttribute("Enabled")), tostring(vd and vd:GetAttribute("Opened")),
+			gl and tostring(gl.Enabled) or "none", rl and tostring(rl.Enabled) or "none"))
+		local locked = (rl and rl.Enabled and not (gl and gl.Enabled)) or (vd and vd:GetAttribute("Enabled") == false)
+		if locked then
+			flog("Bank: locked / already robbed on this server: skipping it, no bomb thrown")
+			return
+		end
+	end
+	leaveCar()
 	route(ROUTE.bankIn, "Bank: to the vault (their route)", 75, true)
 	local vaultDoor = bank:FindFirstChild("VaultDoor")
 	local errMsg
@@ -2048,20 +2066,42 @@ local function robRegister(entry)
 	local spots = registerSpots(pos, carAt.Y)
 	flog(("Register: %d floor spot(s) around it (floor y %.1f, register y %.1f)"):format(#spots, carAt.Y, pos.Y))
 	if #spots == 0 then spots = { part and standNear(part, 3.2, r) or (pos - Vector3.new(0, 3, 0)) } end
-	for i, spot in ipairs(spots) do
+	-- THE DOORS WERE PUNCHED FROM 1.5 st OF THEIR SURFACE; the register is on a counter, so stand ON the counter top that close to its
+	-- nearest surface (the floor spots are 4-7 st from it in 3D and every method changed nothing from there). Counter spots first.
+	local targets = {}
+	do
+		local bottom = 1e9
+		for _, d in ipairs(r:GetDescendants()) do if d:IsA("BasePart") then bottom = math.min(bottom, d.Position.Y - d.Size.Y / 2) end end
+		if part then bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2) end
+		if bottom > 1e8 then bottom = pos.Y - 1 end
+		for _, f in ipairs(spots) do
+			local pt = nearestOn(r, Vector3.new(f.X, pos.Y, f.Z))
+			if pt then
+				local flat = Vector3.new(f.X - pt.X, 0, f.Z - pt.Z)
+				if flat.Magnitude < 0.1 then flat = Vector3.new(0, 0, 1) end
+				targets[#targets + 1] = { feet = Vector3.new(pt.X, bottom + 0.15, pt.Z) + flat.Unit * 1.5, face = pt, tag = "counter" }
+			end
+		end
+		for _, f in ipairs(spots) do targets[#targets + 1] = { feet = f, face = pos, tag = "floor" } end
+	end
+	for i, tg in ipairs(targets) do
 		check()
-		walk(spot, ("Register: to the register (side %d)"):format(i), 75, true)
+		walk(tg.feet, ("Register: to the register (%s spot %d)"):format(tg.tag, i), 75, true)
 		task.wait(0.3)
 		local mp = hrp()
 		if pin then
-			local look = Vector3.new(pos.X - pin.Position.X, 0, pos.Z - pin.Position.Z)
+			local look = Vector3.new(tg.face.X - pin.Position.X, 0, tg.face.Z - pin.Position.Z)
 			if look.Magnitude > 0.1 then pin = CFrame.lookAt(pin.Position, pin.Position + look.Unit) end
 		end
 		flog(("Register: side %d, %.1f st from it (flat %.1f), Health=%s"):format(i, mp and (mp.Position - pos).Magnitude or -1, mp and Vector3.new(mp.Position.X - pos.X, 0, mp.Position.Z - pos.Z).Magnitude or -1, tostring(r:GetAttribute("Health"))))
-		for n = 1, 6 do
+		do
+			local _, sg = nearestOn(r, mp and mp.Position or tg.feet)
+			flog(("Register: %s spot, %.1f st from its surface"):format(tg.tag, sg or -1))
+		end
+		for n = 1, 12 do -- the door needed 7-15 F-key punches
 			check()
 			punchKey()
-			task.wait(0.55)
+			task.wait(0.5)
 			if (r:GetAttribute("Health") or h0 or 0) < (h0 or 1e9) or r:GetAttribute("TimedOut") == true then landed = true; break end
 		end
 		flog(("Register: side %d -> Health %s (was %s), landed=%s, method %s"):format(i, tostring(r:GetAttribute("Health")), tostring(h0), tostring(landed), METHOD_NAMES[punchIdx]))
