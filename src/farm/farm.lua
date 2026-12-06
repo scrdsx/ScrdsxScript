@@ -304,10 +304,34 @@ local function inPrison()
 	local rel = prisonBox.cf:PointToObjectSpace(r.Position)
 	return math.abs(rel.X) < prisonBox.sz.X / 2 and math.abs(rel.Y) < prisonBox.sz.Y / 2 and math.abs(rel.Z) < prisonBox.sz.Z / 2
 end
+-- every health loss goes to the log with where it happened and who is close (a death used to leave no trace of its cause)
+local lastHp, lastHpAt = nil, 0
+local function traceHp(h)
+	local hp = h.Health
+	if lastHp and hp < lastHp - 0.5 and os.clock() - lastHpAt > 0.25 then
+		lastHpAt = os.clock()
+		local r = char() and char():FindFirstChild("HumanoidRootPart")
+		local near = {}
+		if r then
+			for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do
+				local c = pl.Character
+				local pr = pl ~= lp and c and c:FindFirstChild("HumanoidRootPart")
+				if pr then
+					local d = (pr.Position - r.Position).Magnitude
+					if d < 200 then near[#near + 1] = ("%s[%s] %.0f st"):format(pl.Name, pl.Team and pl.Team.Name or "?", d) end
+				end
+			end
+		end
+		flog(("hp %.0f -> %.0f, state %s, seated %s, at %s, near: %s"):format(lastHp, hp, tostring(h:GetState()), tostring(h.SeatPart ~= nil),
+			r and ("(%.0f,%.0f,%.0f)"):format(r.Position.X, r.Position.Y, r.Position.Z) or "?", #near > 0 and table.concat(near, ", ", 1, math.min(#near, 5)) or "nobody"))
+	end
+	lastHp = hp
+end
 local function check()
 	if not alive() then error(Stop, 0) end
 	if runChar then
 		local h = hum()
+		if h then traceHp(h) end
 		if char() ~= runChar or not h or h.Health <= 0 then error(Dead, 0) end
 		if os.clock() - prisonAt > 0.5 then
 			prisonAt = os.clock()
@@ -512,6 +536,11 @@ local function fly(dest, label)
 	-- one jump to just over the spot
 	holdCar = CFrame.new(over) * rot
 	task.wait(0.15)
+	do
+		local r0, h0 = hrp(), hum()
+		flog(("fly %s: after the jump seated=%s hp=%s state=%s, %.0f st from the car"):format(label, tostring(seated()), h0 and ("%.0f"):format(h0.Health) or "?",
+			h0 and tostring(h0:GetState()) or "?", r0 and (r0.Position - m:GetPivot().Position).Magnitude or -1))
+	end
 	-- sink onto it at 40 studs/s
 	holdCar = nil
 	sinkCar = true
@@ -2104,6 +2133,7 @@ local function runOnce()
 		if not ok then
 			if err == Stop or err == Dead then error(err, 0) end
 			O.Mark(#plan + 1, "fail")
+			flog("Park failed: " .. tostring(err))
 			notify("Park: " .. tostring(err), "warn")
 		else
 			O.Mark(#plan + 1, "done")
