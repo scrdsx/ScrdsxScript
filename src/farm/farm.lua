@@ -2009,6 +2009,21 @@ lootNear = lootSessionOf(function(folder, label, maxSecs)
 				if (list[a].Position - list[b].Position).Magnitude <= REACH * 2 then cands[#cands + 1] = (list[a].Position + list[b].Position) / 2 end
 			end
 		end
+		-- plus a grid over the piles' box: the best spot is often in the middle of a table, not on or between two piles
+		do
+			local x0, x1, z0, z1, ys = math.huge, -math.huge, math.huge, -math.huge, 0
+			for _, p in ipairs(list) do
+				x0, x1 = math.min(x0, p.Position.X), math.max(x1, p.Position.X)
+				z0, z1 = math.min(z0, p.Position.Z), math.max(z1, p.Position.Z)
+				ys = ys + p.Position.Y
+			end
+			ys = ys / #list
+			if (x1 - x0) < 60 and (z1 - z0) < 60 then
+				for gx = x0 - 3, x1 + 3, 2 do
+					for gz = z0 - 3, z1 + 3, 2 do cands[#cands + 1] = Vector3.new(gx, ys, gz) end
+				end
+			end
+		end
 		local best, bn, bd = nil, -1, nil
 		-- the body is under the floor while it collects: measure from where it will really be (root = pile height - 1.2 + 3 - depth)
 		local eff = Vector3.new(0, -(((Farm.Hide and not lootHideOff) and Farm.HideLoot or 0) - 1.8), 0)
@@ -2026,15 +2041,21 @@ lootNear = lootSessionOf(function(folder, label, maxSecs)
 		say(("%s: looting %d at once"):format(label, bn))
 		local near = {}
 		for _, p in ipairs(list) do if (p.Position - (best + eff)).Magnitude <= REACH then near[#near + 1] = p end end
+		local c1 = Loot.Count
+		Loot.MaxRounds = 2
 		if Loot.Run(true) then
 			task.wait(0.1)
 			while Loot.Busy do check(); task.wait(0.1) end
 		else
 			task.wait(0.25)
 		end
+		Loot.MaxRounds = nil
 		task.wait(0.15)
+		local took = Loot.Count - c1
+		flog(("%s: that stand-point took %d of %d"):format(label, took, #near))
 		for _, p in ipairs(near) do
-			if p:GetAttribute("Enabled") == true then skip[p] = (skip[p] or 0) + 1 end
+			-- a spot that took nothing at all: those piles cannot be had from here (or at all), do not come back to them
+			if p:GetAttribute("Enabled") == true then skip[p] = (skip[p] or 0) + (took == 0 and 2 or 1) end
 		end
 	end
 	return not anyEnabled(folder)
@@ -2959,6 +2980,23 @@ local function attrLine(...)
 	table.sort(a)
 	return x.Name .. "{" .. table.concat(a, ",") .. "}"
 end
+-- the wanted pill the game shows top right ("star 4 | 3m 32s"): the level, or 0 when there is none
+local function wantedFromHud()
+	local lvl = 0
+	pcall(function()
+		for _, d in ipairs(lp.PlayerGui:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Visible and d.Text ~= "" then
+				local t = d.Text
+				local star = t:find("\u{2605}") ~= nil
+				if star or t:match("^%s*%d+m %d+s%s*$") or t:match("^%s*%d+s%s*$") then
+					local n = tonumber(t:match("(%d+)")) or 1
+					lvl = math.max(lvl, star and n or 1)
+				end
+			end
+		end
+	end)
+	return lvl
+end
 local function storeDisabled()
 	local st = path("Robberies", "JewelleryStore")
 	return st ~= nil and st:GetAttribute("RobberyDisabled") == true
@@ -3229,6 +3267,11 @@ function Farm.Start()
 						if known and w >= 0.5 and live.removeAt and os.time() > live.removeAt + 8 then w = 0 end -- the game's own clear time is over
 						local silentOk = not known and live.at ~= nil and os.clock() - live.at < 15 and os.clock() - tWait >= 25
 						if silentOk then w, known = 0, true end
+						-- no wanted data pushed (fresh server): read the game's own wanted pill (top right: star + level + time left). No pill = not wanted.
+						if not known and os.clock() - tWait >= 12 then
+							w, known = wantedFromHud(), true
+							flog(("wanted level read from the screen: %s"):format(tostring(w)))
+						end
 						if not known and os.clock() - tWait < 900 then
 							say("no wanted level data yet: not hopping blind")
 						elseif known and w >= 0.5 then
