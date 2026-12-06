@@ -278,12 +278,19 @@ local function sleep(s)
 	return true
 end
 local Stop = {} -- error value used to unwind a run when it is stopped
+local Dead = {} -- error value used to unwind a run when the character died / was replaced
+local runChar -- the character the current run started with
 local findInv -- defined with the bomb helpers
 local robbedState -- defined before runOnce
-local function check() if not alive() then error(Stop, 0) end end
-
 local function char() return lp.Character end
 local function hum() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function check()
+	if not alive() then error(Stop, 0) end
+	if runChar then
+		local h = hum()
+		if char() ~= runChar or not h or h.Health <= 0 then error(Dead, 0) end
+	end
+end
 local function hrp() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
 local function car()
 	local v = workspace:FindFirstChild("Vehicles")
@@ -885,9 +892,7 @@ local function throwBomb(at, label)
 			flog(label .. ": bomb thrown (the server took it)")
 			task.wait(0.03)
 			pcall(function() hum():UnequipTools() end)
-			task.wait(0.17)
-			if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
-			flog(label .. ": detonate sent")
+			flog(label .. ": bomb is down, the charge is blown from the cover")
 			return
 		end
 		flog(label .. ": the server did not take the throw: " .. bombReport())
@@ -899,6 +904,35 @@ end
 -- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
 -- detonates and waits for `opened()` again.
+-- run to the cover and blow the charge on the way: only once it has had ~0.9 s to land AND you are >= 45 st from it, so the
+-- blast (about 2 s after the call) never catches you; a cover closer than 65 st is pushed out to 70 st (22 st killed you before)
+local function walkCover(cover, at, label, text)
+	local tThrow = os.clock()
+	local sent = false
+	local off = cover - at
+	if off.Magnitude < 65 then
+		local flat = Vector3.new(off.X, 0, off.Z)
+		flat = flat.Magnitude > 1 and flat.Unit or Vector3.new(1, 0, 0)
+		cover = at + flat * 70 + Vector3.new(0, 20, 0)
+	end
+	local function blow()
+		if sent then return end
+		sent = true
+		if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
+		flog(("%s: detonate sent %.2f s after the throw, %.0f st from the charge"):format(label, os.clock() - tThrow, pin and (pin.Position - at).Magnitude or -1))
+	end
+	local watcher = task.spawn(function()
+		while not sent and alive() do
+			local p = pin and pin.Position
+			if p and os.clock() - tThrow >= 0.9 and (p - at).Magnitude >= 45 then blow() end
+			task.wait()
+		end
+	end)
+	local ok, err = pcall(walk, cover - Vector3.new(0, 3, 0), text)
+	pcall(task.cancel, watcher)
+	if not ok then error(err, 0) end
+	blow()
+end
 local function detonate(opened, label)
 	-- the recorded run: throw, Q ~0.1 s later (remote efc5458a, no arguments), opened ~2 s after that
 	-- throwBomb already sent the detonate call; the blast comes ~2 s later, so wait for it and only then try again (a second
@@ -1175,12 +1209,12 @@ JOBS.jeweler = { name = "Jeweler · safes", run = function()
 	local errs = {}
 	if Farm.PlanStorage ~= false and Farm.Storage then
 		local ok, e = pcall(robSafe, "StorageSafe", "Storage safe")
-		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
+		if not ok then if e == Stop or e == Dead then error(e, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
 	end
 	if Farm.PlanOffice ~= false and Farm.Office then
 		route(ROUTE.storageToOffice, "Jeweler: to the office")
 		local ok, e = pcall(robSafe, "OfficeSafe", "Office safe")
-		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
+		if not ok then if e == Stop or e == Dead then error(e, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
 		route(ROUTE.officeToCar, "Jeweler: back to the car")
 	else
 		route(ROUTE.storageToCar, "Jeweler: back to the car")
@@ -1290,7 +1324,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	local errMsg
 	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
 		throwBomb(ROUTE.bankBomb, "Bank")
-		walk(ROUTE.bankCover - Vector3.new(0, 3, 0), "Bank: out of the blast")
+		walkCover(ROUTE.bankCover, ROUTE.bankBomb, "Bank", "Bank: out of the blast")
 		detonate(function()
 			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
 			return vaultDoor ~= nil and vaultDoor:GetAttribute("Opened") == true
@@ -1331,7 +1365,7 @@ JOBS.club = { name = "Club · safe", run = function()
 	route(ROUTE.clubIn, "Club: to the safe")
 	if not anyEnabled(club) then
 		throwBomb(ROUTE.clubBomb, "Club")
-		walk(ROUTE.clubCover - Vector3.new(0, 3, 0), "Club: out of the blast")
+		walkCover(ROUTE.clubCover, ROUTE.clubBomb, "Club", "Club: out of the blast")
 		detonate(function() return club:GetAttribute("Opened") == true or anyEnabled(club) end, "Club")
 		if not waitLoot(club, 8) then errMsg = "the club safe did not open (cooldown?)" end
 	end
@@ -1592,19 +1626,19 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 	local needBombs = math.max(0, (bombsWanted or 0) - bombCount())
 	if gold < 1 and needBombs < 1 then flog("sell: no gold or jewelry on you, nothing to buy"); return "skip" end
 	if not seated() then enterCar() end
-	local d = nearestDealer()
-	if not d then error("no dealer is loaded near you", 0) end
-	local stop
-	for _, st in ipairs(DEALER_STOPS) do
-		if (st.near - d.Position).Magnitude < 60 then stop = st; break end
+	-- only the recorded stops are known to sell (the buy-only dealer at -1503,3667 sold nothing): nearest stop to the car
+	local stop, sd
+	do
+		local m0 = car()
+		local from = m0 and m0:GetPivot().Position or (hrp() and hrp().Position)
+		for _, st in ipairs(DEALER_STOPS) do
+			local dd = from and (st.near - from).Magnitude or 0
+			if not sd or dd < sd then stop, sd = st, dd end
+		end
 	end
-	if stop then
-		fly(ground(stop.land, 6), "Dealer")
-		task.wait(0.3)
-		if stop.slide then slideCar(ground(stop.slide, 6) + Vector3.new(0, 1, 0)) end
-	else
-		fly(ground(d.Position + d.CFrame.LookVector * 10, 6), "Dealer")
-	end
+	fly(ground(stop.land, 6), "Dealer")
+	task.wait(0.3)
+	if stop.slide then slideCar(ground(stop.slide, 6) + Vector3.new(0, 1, 0)) end
 	local cash0 = money()
 	if gold > 0 then
 		say(("Dealer: selling %d gold / jewelry"):format(gold))
@@ -1643,7 +1677,7 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 		flog("buy from the car did not add bombs, buying on foot")
 		if not seated() then enterCar() end
 		local ok, e = pcall(JOBS.buy.run, needBombs - (bombCount() - b0))
-		if not ok then if e == Stop then error(Stop, 0) end; flog("on-foot buy: " .. tostring(e)) end
+		if not ok then if e == Stop or e == Dead then error(e, 0) end; flog("on-foot buy: " .. tostring(e)) end
 		if not seated() then enterCar() end
 		return
 	end
@@ -1770,8 +1804,8 @@ local function runOnce()
 			if p.job == JOBS.club and (ok or tostring(err):find("did not open")) then coolMark("club") end
 			if ok then
 				O.Mark(i, err == "skip" and "skip" or "done")
-			elseif err == Stop then
-				error(Stop, 0)
+			elseif err == Stop or err == Dead then
+				error(err, 0)
 			else
 				O.Mark(i, "fail")
 				flog(p.job.name .. " failed: " .. tostring(err))
@@ -1780,7 +1814,7 @@ local function runOnce()
 				if not seated() then
 					local ok2, e2 = pcall(enterCar)
 					if not ok2 then
-						if e2 == Stop then error(Stop, 0) end
+						if e2 == Stop or e2 == Dead then error(e2, 0) end
 						error("stuck: " .. tostring(e2), 0)
 					end
 				end
@@ -1791,7 +1825,7 @@ local function runOnce()
 		O.Step(#plan + 1)
 		local ok, err = pcall(park)
 		if not ok then
-			if err == Stop then error(Stop, 0) end
+			if err == Stop or err == Dead then error(err, 0) end
 			O.Mark(#plan + 1, "fail")
 			notify("Park: " .. tostring(err), "warn")
 		else
@@ -1832,8 +1866,10 @@ local function hopServer()
 	return false
 end
 
+local lastStart = 0
 function Farm.Start()
-	if Farm.Running then return end
+	if Farm.Running or os.clock() - lastStart < 2 then return end
+	lastStart = os.clock()
 	local h = hum()
 	if not h then notify("no character", "warn"); return end
 	if not car() then notify("your car is not out (I do not know the spawn call yet): take it out once, then switch Autofarm on", "warn"); return false end
@@ -1861,36 +1897,56 @@ function Farm.Start()
 			task.wait(0.3)
 		end
 		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
+		local deaths = 0
 		repeat
+			runChar = char()
+			local retry = false
 			local ok, err = pcall(runOnce)
-			if not ok and err ~= Stop then
+			if not ok and err == Dead then
+				-- died (blast, other players): drop every hold, wait for the respawn, then run again from the new body
+				deaths = deaths + 1
+				flog(("died during the run (%d)"):format(deaths))
+				notify("Autofarm: you died, waiting for the respawn", "warn")
+				holdCar, pin, noclip, sinkCar = nil, nil, false, false
+				runChar = nil
+				pcall(function() Loot.Busy = false end)
+				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
+				local t = os.clock()
+				repeat task.wait(0.25) until not alive() or os.clock() - t > 30 or (char() and hum() and hum().Health > 0 and hrp())
+				if not alive() then break end
+				task.wait(2)
+				retry = true
+			elseif not ok and err ~= Stop then
 				flog("run stopped: " .. tostring(err))
 				notify("Autofarm: " .. tostring(err), "warn")
 				break
 			end
-			if not ok then break end
-			notify("Autofarm: run finished", "success")
-			if Farm.Hop and (Farm.LastRobJobs or 0) == 0 then
-				-- wait out the wanted level first (parked under the map when there was one), then change server
-				local t = os.clock()
-				while alive() and (live.wanted or 0) >= 0.5 and os.clock() - t < 600 do
-					say(("waiting for the wanted level to drop (%.1f)"):format(live.wanted or 0))
-					task.wait(2)
+			if not retry then
+				if not ok then break end
+				notify("Autofarm: run finished", "success")
+				if Farm.Hop and (Farm.LastRobJobs or 0) == 0 then
+					-- wait out the wanted level first (parked under the map when there was one), then change server
+					local t = os.clock()
+					while alive() and (live.wanted or 0) >= 0.5 and os.clock() - t < 600 do
+						say(("waiting for the wanted level to drop (%.1f)"):format(live.wanted or 0))
+						task.wait(2)
+					end
+					if alive() then hopServer() end
+					break
 				end
-				if alive() then hopServer() end
-				break
+				if Farm.Repeat then
+					say(("waiting %d min for the next run"):format(Farm.RepeatWait))
+					if not sleep(Farm.RepeatWait * 60) then break end
+					if not seated() then notify("not in the car any more, stopping", "warn"); break end
+				end
 			end
-			if Farm.Repeat then
-				say(("waiting %d min for the next run"):format(Farm.RepeatWait))
-				if not sleep(Farm.RepeatWait * 60) then break end
-				if not seated() then notify("not in the car any more, stopping", "warn"); break end
-			end
-		until not (Farm.Repeat and alive())
+		until not ((Farm.Repeat or retry) and alive())
 		-- a parked car stays held under the map until Stop
 		while alive() and holdCar do task.wait(0.25) end
 		Farm.Running = false
 		pin, noclip = nil, false
 		if not stopFlag then holdCar = nil end
+		runChar = nil
 		stopLoops()
 		O.End()
 		say(stopFlag and "stopped" or "idle")
