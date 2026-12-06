@@ -1,8 +1,8 @@
 -- Robbery autofarm: jeweler (storage safe + office safe), bank, club, then parks the car under the map.
--- How it moves (copied from what a working farm was measured doing, see tools/probes/script_watch.lua):
---   * only the CAR travels, with you seated in it. Each leg: straight up, then one jump down onto the target spot, then a short rest on
---     the ground. Long trips are cut into several legs. Bare-character teleports are what got the old farm pulled back.
---   * on foot it slides your character in a straight line (walls off) at a set speed, then pins you in place while it works.
+-- How it moves (measured from a working farm with tools/probes/script_spy.lua, 2026-12-06):
+--   * only the CAR travels, with you seated in it: straight up in 600-stud steps (one per 0.1 s) to about 0.85x the trip length,
+--     one jump to 30 studs over the spot, then it sinks down at 40 studs/s. Bare-character teleports are what got the old farm pulled back.
+--   * on foot it follows the recorded routes through the buildings (stairs, the bench, the office chair) at ~60 studs/s, walls off.
 --   * robbing uses the game's own interact remote (keypads, office chairs, the car seat) plus the bomb / power box / keypad-code remotes.
 -- The remote names re-roll when the game updates. Every remote and id here is LEARNED again the moment the game fires it itself
 -- (rob a safe / throw a bomb / sit in your car by hand once), and saved to feyzi_farm.json.
@@ -22,7 +22,7 @@ local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true,
 	BuyBombs = true, Park = true, Repeat = false, RepeatWait = 10,
-	Lift = 600, MaxHop = 2500, HopDelay = 0.5, Rest = 1.5, FootSpeed = 30,
+	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
 }
 
@@ -232,6 +232,7 @@ local function sleep(s)
 	return true
 end
 local Stop = {} -- error value used to unwind a run when it is stopped
+local findInv -- defined with the bomb helpers
 local function check() if not alive() then error(Stop, 0) end end
 
 local function char() return lp.Character end
@@ -249,6 +250,7 @@ end
 
 -- per-frame holders: the car (while flying / parked) and the character (while working on foot) ---------------------------------
 local holdCar, pin -- CFrames, or nil
+local sinkCar = false -- the car settles at 40 studs/s after a jump
 local carParts, carOf = {}, nil
 local noclip, collideWas = false, {}
 local conns = {}
@@ -267,6 +269,13 @@ local function startLoops()
 			if m then
 				pcall(function() m:PivotTo(holdCar) end)
 				for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
+			end
+		end
+		if sinkCar and not holdCar then
+			local m = car()
+			if m then
+				local down = Vector3.new(0, -40, 0)
+				for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = down; p.AssemblyAngularVelocity = ZERO end
 			end
 		end
 		if pin then
@@ -289,7 +298,7 @@ end
 local function stopLoops()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	conns = {}
-	holdCar, pin, noclip = nil, nil, false
+	holdCar, pin, noclip, sinkCar = nil, nil, false, false
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
@@ -395,44 +404,47 @@ local function levelYaw(cf)
 	if flat.Magnitude < 1e-3 then flat = Vector3.new(0, 0, -1) end
 	return CFrame.lookAt(Vector3.zero, flat.Unit)
 end
--- fly the car (you in it) to `dest` (a point on the ground); the route is drawn while it goes
+-- fly the car (you in it) to `dest` (a point on the ground), the way the measured farm does it
 local function fly(dest, label)
 	check()
 	local m = car()
 	if not (m and seated()) then error("not in your car", 0) end
 	startLoops()
 	noclip = true
+	pin = nil
 	local rot = levelYaw(m:GetPivot())
 	local from = m:GetPivot().Position
 	local flat = Vector3.new(dest.X - from.X, 0, dest.Z - from.Z)
-	local legs = math.max(1, math.ceil(flat.Magnitude / Farm.MaxHop))
-	-- plan: per leg, up to the lift height, then one jump down onto the leg's end on the ground
-	local pts, stops = { from }, {}
-	local cur = from
-	for i = 1, legs do
-		local stop = i == legs and dest or ground(from + flat * (i / legs), 400)
-		local top = math.max(cur.Y, stop.Y) + Farm.Lift
-		pts[#pts + 1] = Vector3.new(cur.X, top, cur.Z)
-		pts[#pts + 1] = stop
-		stops[#stops + 1] = stop
-		cur = stop
-	end
-	O.Path(pts, dest)
+	local top = from.Y + math.max(Farm.Lift, flat.Magnitude * Farm.Climb)
+	local over = dest + Vector3.new(0, 30, 0)
+	O.Path({ from, Vector3.new(from.X, top, from.Z), over, dest }, dest)
 	O.Tracer(nil)
-	say(("%s: flying %d st in %d leg(s)"):format(label, math.floor(flat.Magnitude), legs))
-	flog(("fly %s: (%.0f,%.0f,%.0f) -> (%.0f,%.0f,%.0f), %d leg(s)"):format(label, from.X, from.Y, from.Z, dest.X, dest.Y, dest.Z, legs))
-	cur = from
-	for i = 1, legs do
-		local stop = stops[i]
-		local top = math.max(cur.Y, stop.Y) + Farm.Lift
-		holdCar = CFrame.new(Vector3.new(cur.X, top, cur.Z)) * rot
-		if not sleep(Farm.HopDelay) then error(Stop, 0) end
-		holdCar = CFrame.new(stop + Vector3.new(0, 3, 0)) * rot
-		if not sleep(i < legs and math.max(Farm.Rest, Farm.HopDelay) or Farm.HopDelay) then error(Stop, 0) end
-		cur = stop
+	say(("%s: flying %d st"):format(label, math.floor(flat.Magnitude)))
+	flog(("fly %s: (%.0f,%.0f,%.0f) -> (%.0f,%.0f,%.0f), climb to %.0f"):format(label, from.X, from.Y, from.Z, dest.X, dest.Y, dest.Z, top))
+	-- straight up in steps
+	local y = from.Y
+	while y < top do
+		check()
+		y = math.min(top, y + math.max(Farm.Step, 50))
+		holdCar = CFrame.new(Vector3.new(from.X, y, from.Z)) * rot
+		task.wait(0.1)
 	end
+	-- one jump to just over the spot
+	holdCar = CFrame.new(over) * rot
+	task.wait(0.15)
+	-- sink onto it at 40 studs/s
 	holdCar = nil
+	sinkCar = true
+	local t = os.clock()
+	while os.clock() - t < 3 do
+		check()
+		local py = m:GetPivot().Position.Y
+		if py - dest.Y < 4 then break end
+		task.wait()
+	end
+	sinkCar = false
 	for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = ZERO; p.AssemblyAngularVelocity = ZERO end
+	task.wait(0.2)
 	O.Clear()
 end
 
@@ -473,6 +485,24 @@ local function walk(to, label)
 		task.wait()
 	end
 	O.Tracer(nil)
+end
+-- follow a recorded route (root-part positions). A step can carry an action done on arrival:
+--   { pos, sit = seatPath }  -> interact with that seat (start, then cancel), as the recorded farm does on the way
+local function seatAt(pathList)
+	local s = path(table.unpack(pathList))
+	if not s then flog("seat not loaded: " .. table.concat(pathList, ".")); return end
+	interact(s, "chair", "start")
+	task.wait(0.15)
+	interact(s, "chair", "cancel")
+	local h = hum()
+	if h and h.SeatPart then h.Sit = false; h.Jump = true; task.wait(0.2) end
+end
+local function route(steps, label)
+	for i, st in ipairs(steps) do
+		check()
+		walk(st[1] - Vector3.new(0, 3, 0), label and (("%s (%d/%d)"):format(label, i, #steps)) or nil)
+		if st.sit then seatAt(st.sit) end
+	end
 end
 local function enterCar()
 	check()
@@ -520,7 +550,7 @@ local function lootAll(folder, label)
 		end
 		if not best then return true end
 		tries = tries + 1
-		if bd > 6 then walk(standNear(best, 4, folder), label .. ": to the loot") end
+		if bd > 8.5 then walk(standNear(best, 4, folder), label .. ": to the loot") end
 		say(label .. ": looting")
 		local ok = Loot.Run(true)
 		if ok then
@@ -609,6 +639,31 @@ local function bombCount()
 	end
 	return math.max(n, tools)
 end
+-- the game's inventory controller: the table in memory that has an equipTool function
+local invCtrl
+findInv = function()
+	if invCtrl then return invCtrl end
+	if type(getgc) ~= "function" then return nil end
+	pcall(function()
+		local gc = getgc(true)
+		for i = 1, #gc do
+			local t = gc[i]
+			if type(t) == "table" then
+				local ok, f = pcall(rawget, t, "equipTool")
+				if ok and type(f) == "function" then invCtrl = t; break end
+			end
+			if i % 5000 == 0 then task.wait() end
+		end
+	end)
+	if invCtrl then
+		local names = {}
+		for k, v in pairs(invCtrl) do if type(v) == "function" then names[#names + 1] = tostring(k) end end
+		flog("inventory controller found: " .. table.concat(names, ", "))
+	else
+		flog("inventory controller NOT found")
+	end
+	return invCtrl
+end
 local function holdBomb()
 	local h = hum()
 	local c = char()
@@ -620,19 +675,50 @@ local function holdBomb()
 		task.wait(0.15)
 		return list[1]
 	end
-	if fire("equip", "Bomb") then
+	local function inHandBomb(secs)
 		local t = os.clock()
-		while os.clock() - t < 1.5 do
-			local tool = c and c:FindFirstChild("Bomb")
-			if tool then return tool end
+		while os.clock() - t < secs do
+			local tool = c and c:FindFirstChildWhichIsA("Tool")
+			if tool and tool.Name:lower():find("bomb") then return tool end
 			task.wait(0.05)
 		end
+		return nil
 	end
+	-- 1) the game's own inventory controller (a table with equipTool), found once in memory
+	local ctrl = findInv()
+	if ctrl then
+		pcall(ctrl.equipTool, ctrl, "Bomb")
+		local tool = inHandBomb(0.6)
+		if tool then return tool end
+		pcall(ctrl.equipTool, "Bomb")
+		tool = inHandBomb(0.6)
+		if tool then return tool end
+	end
+	-- 2) a learned equip remote
+	if fire("equip", "Bomb") then
+		local tool = inHandBomb(1)
+		if tool then return tool end
+	end
+	-- 3) the hotbar: press 1..9 until a bomb is in hand
+	local keys = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+	local vim = game:GetService("VirtualInputManager")
+	for _, k in ipairs(keys) do
+		check()
+		pcall(function()
+			vim:SendKeyEvent(true, Enum.KeyCode[k], false, game)
+			task.wait(0.03)
+			vim:SendKeyEvent(false, Enum.KeyCode[k], false, game)
+		end)
+		local tool = inHandBomb(0.3)
+		if tool then flog("bomb equipped with hotbar key " .. k); return tool end
+	end
+	pcall(function() h:UnequipTools() end)
 	return nil
 end
 local function throwBomb(at, label)
 	local tool = holdBomb()
-	if not tool then error("no bomb in hand (equip one by hand once so I learn the equip call)", 0) end
+	if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
+	task.wait(0.3)
 	say(label .. ": bomb thrown, waiting for the blast")
 	fire("bomb", tool, at)
 	task.wait(0.2)
@@ -646,72 +732,118 @@ local function standOff(at, from, gap)
 	return at + d.Unit * gap
 end
 
--- the game itself never sends a keypad "start": its keypad screen is client-side, then it sends the code call and a "cancel".
--- Do exactly that first; only if the safe stays shut, try once more with the hold in front of it.
+-- KEYPAD: hold the keypad ("start"), the server answers with (keypad model, you, true) = "type the code"; then the code call, then
+-- "cancel". Measured: answer ~1.1 s after arriving, code ~1.5 s later, safe open 0.5 s after the code, loot enabled ~5.7 s after that.
+local grants, grantConns = {}, {}
+local function watchGrants()
+	for _, c in ipairs(grantConns) do c:Disconnect() end
+	grantConns = {}
+	local r = remote("interact")
+	local home = r and r.Parent
+	if not home then return end
+	for _, d in ipairs(home:GetChildren()) do
+		if d:IsA("RemoteEvent") then
+			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
+				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock() end
+			end)
+		end
+	end
+end
 local function useKeypad(pad, safe, label)
-	walk(standNear(pad, 3, safe), label .. ": to the keypad")
-	say(label .. ": entering the code")
-	fire("submit")
-	task.wait(0.1)
-	interact(pad, "keypad", "cancel")
-	local t = os.clock()
-	while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
-	if isOpen(safe) then flog(label .. ": opened (code call)"); return end
-	flog(label .. ": still shut after the code call, trying with the keypad hold")
-	interact(pad, "keypad", "start")
-	task.wait(0.6)
-	fire("submit")
-	task.wait(0.2)
-	interact(pad, "keypad", "cancel")
-	t = os.clock()
-	while not isOpen(safe) and os.clock() - t < 5 do check(); task.wait(0.1) end
-	flog(label .. (isOpen(safe) and ": opened (with hold)" or ": did not open"))
+	for attempt = 1, 2 do
+		check()
+		local model = pad.Parent
+		grants[model] = nil
+		say(label .. ": keypad")
+		interact(pad, "keypad", "start")
+		local t = os.clock()
+		while not grants[model] and os.clock() - t < 4 do check(); task.wait(0.05) end
+		flog(("%s: keypad %s after %.1f s"):format(label, grants[model] and "granted" or "NOT granted", os.clock() - t))
+		task.wait(0.5)
+		say(label .. ": entering the code")
+		fire("submit")
+		task.wait(0.1)
+		interact(pad, "keypad", "cancel")
+		t = os.clock()
+		while not isOpen(safe) and os.clock() - t < 3 do check(); task.wait(0.1) end
+		if isOpen(safe) then flog(label .. ": opened"); return true end
+		flog(label .. ": still shut (attempt " .. attempt .. ")")
+	end
+	return false
 end
 
 local JOBS = {}
-JOBS.storage = { name = "Jeweler · storage safe", run = function()
+-- recorded routes (root-part positions), 2026-12-06 -------------------------------------------------------------------------------
+local V = Vector3.new
+local JEWEL_BENCH = { "Buildings", "Jeweler", "Seating", "Upholstered Bench", "Seat" }
+local JEWEL_CHAIR = { "Buildings", "Jeweler", "Office", "Chair", "Seat" }
+local CLUB_CHAIR = { "Buildings", "ErwinsClub", "Parts", "Office", "Chair", "Chair", "Seat" }
+local ROUTE = {
+	jewelCar = V(-395.8, 5.0, 3671.5),
+	toStorage = { { V(-391.3, 8.8, 3671.5) }, { V(-398.6, 5.4, 3655.2) }, { V(-397.0, 5.4, 3589.4) } },
+	storageToOffice = {
+		{ V(-398.0, 5.4, 3630.4) }, { V(-455.2, 5.5, 3630.3) }, { V(-453.7, 5.5, 3624.0), sit = JEWEL_BENCH }, { V(-450.1, 5.3, 3609.6), sit = JEWEL_BENCH },
+		{ V(-449.1, 5.4, 3605.7) }, { V(-407.8, 5.5, 3600.8) }, { V(-407.3, 13.3, 3617.5) }, { V(-441.5, 13.3, 3617.0) }, { V(-442.4, 21.1, 3601.9) },
+		{ V(-443.4, 21.2, 3571.8) }, { V(-395.6, 21.2, 3571.7) }, { V(-395.4, 21.1, 3557.2), sit = JEWEL_CHAIR }, { V(-399.3, 21.1, 3556.5) },
+		{ V(-437.4, 21.2, 3554.0) },
+	},
+	officeToCar = {
+		{ V(-395.6, 21.2, 3556.7), sit = JEWEL_CHAIR }, { V(-395.4, 21.2, 3565.2) }, { V(-395.4, 21.2, 3571.2) }, { V(-442.8, 21.2, 3571.7) },
+		{ V(-442.4, 21.2, 3601.2) }, { V(-442.7, 13.3, 3617.0) }, { V(-408.4, 13.3, 3617.4) }, { V(-407.6, 5.8, 3601.3) }, { V(-448.5, 5.4, 3605.4) },
+		{ V(-451.9, 5.4, 3617.0), sit = JEWEL_BENCH }, { V(-453.8, 5.5, 3624.4), sit = JEWEL_BENCH }, { V(-455.1, 5.5, 3629.5) }, { V(-453.3, 5.5, 3630.3) },
+		{ V(-398.8, 5.4, 3630.5) }, { V(-398.6, 5.4, 3654.4) }, { V(-391.7, 9.1, 3670.5) },
+	},
+	storageToCar = { { V(-398.6, 5.4, 3655.2) }, { V(-391.7, 9.1, 3670.5) } },
+	clubCar = V(-1785.7, 42.9, 3054.8),
+	clubIn = {
+		{ V(-1781.2, 45.2, 3054.8) }, { V(-1781.5, 45.2, 3037.0) }, { V(-1783.5, 45.2, 3035.1) }, { V(-1839.2, 45.2, 3019.0) }, { V(-1840.5, 21.4, 3018.8) },
+		{ V(-1844.1, 6.5, 3012.7) }, { V(-1787.7, 11.1, 3011.8) }, { V(-1752.9, 11.0, 3014.4), sit = CLUB_CHAIR }, { V(-1744.3, 11.0, 3015.0) },
+	},
+	clubBomb = V(-1743.0, 2.0, 3011.5), clubCover = V(-1744.1, 11.1, 3050.0), clubLoot = V(-1744.1, 11.1, 3013.0),
+	clubOut = {
+		{ V(-1744.0, 11.0, 3015.1) }, { V(-1765.6, 11.1, 3013.4), sit = CLUB_CHAIR }, { V(-1787.0, 11.1, 3011.8) }, { V(-1844.3, 5.4, 3012.2) },
+		{ V(-1840.5, 21.6, 3018.8) }, { V(-1839.4, 45.0, 3018.9) }, { V(-1782.4, 45.2, 3035.5) }, { V(-1781.2, 45.2, 3053.4) },
+	},
+}
+
+local function robSafe(name, label)
+	local safe = waitPath(6, "Robberies", "JewelleryStore", "Safes", name)
+	if not safe then error(label .. " not loaded", 0) end
+	if not isOpen(safe) then
+		local pad = safe:FindFirstChild("Interact", true)
+		if not pad then error(label .. ": keypad not found", 0) end
+		if not useKeypad(pad, safe, label) then error(label .. " did not open", 0) end
+	elseif not anyEnabled(safe) then
+		error(label .. " is already robbed (cooldown)", 0)
+	end
+	if not waitLoot(safe, 10) then error(label .. ": the loot never appeared", 0) end
+	lootAll(safe, label)
+end
+
+-- the jeweler: both safes in one visit, along the recorded route, then back to the car
+JOBS.jeweler = { name = "Jeweler · safes", run = function()
+	if not seated() then enterCar() end
 	local box0 = path("Robberies", "JewelleryStore", "ElectricalBox")
-	if box0 then fire("box", box0) end -- works from anywhere, so the power is off before landing
-	fly(ground(P.jewelCar), "Jeweler")
+	fly(ground(ROUTE.jewelCar, 6), "Jeweler")
+	box0 = box0 or path("Robberies", "JewelleryStore", "ElectricalBox")
+	if box0 then fire("box", box0) end -- the measured farm turns the power off right as it lands
 	leaveCar()
-	local safe = waitPath(6, "Robberies", "JewelleryStore", "Safes", "StorageSafe")
-	if not safe then error("storage safe not loaded", 0) end
-	if not isOpen(safe) then
-		local box = path("Robberies", "JewelleryStore", "ElectricalBox")
-		if box then fire("box", box) end
-		local pad = safe:FindFirstChild("Interact", true)
-		if not pad then error("storage keypad not found", 0) end
-		useKeypad(pad, safe, "Storage safe")
+	route(ROUTE.toStorage, "Jeweler: to the storage safe")
+	local errs = {}
+	if Farm.Storage then
+		local ok, e = pcall(robSafe, "StorageSafe", "Storage safe")
+		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
 	end
-	if not waitLoot(safe, 9) then error("the storage safe did not open (cooldown?)", 0) end
-	lootAll(safe, "Storage safe")
-end }
-JOBS.office = { name = "Jeweler · office safe", run = function()
-	if not seated() and not pin then error("lost the car", 0) end
-	if seated() then
-		fly(ground(P.jewelCar), "Jeweler")
-		leaveCar()
+	if Farm.Office then
+		route(ROUTE.storageToOffice, "Jeweler: to the office")
+		local ok, e = pcall(robSafe, "OfficeSafe", "Office safe")
+		if not ok then if e == Stop then error(Stop, 0) end; errs[#errs + 1] = tostring(e); flog(tostring(e)) end
+		route(ROUTE.officeToCar, "Jeweler: back to the car")
+	else
+		route(ROUTE.storageToCar, "Jeweler: back to the car")
 	end
-	local safe = waitPath(6, "Robberies", "JewelleryStore", "Safes", "OfficeSafe")
-	if not safe then error("office safe not loaded", 0) end
-	if not isOpen(safe) then
-		local chair = path("Buildings", "Jeweler", "Office", "Chair", "Seat")
-		if chair then
-			walk(standNear(chair, 2.5, chair.Parent), "Office: to the computer")
-			say("Office: reading the code")
-			interact(chair, "chair", "start")
-			task.wait(0.25)
-			interact(chair, "chair", "cancel")
-			local h = hum()
-			if h and h.SeatPart then h.Sit = false; h.Jump = true; task.wait(0.3) end
-			if not sleep(1.5) then error(Stop, 0) end
-		end
-		local pad = safe:FindFirstChild("Interact", true)
-		if not pad then error("office keypad not found", 0) end
-		useKeypad(pad, safe, "Office safe")
-	end
-	if not waitLoot(safe, 9) then error("the office safe did not open (cooldown?)", 0) end
-	lootAll(safe, "Office safe")
+	enterCar()
+	if #errs > 0 then error(table.concat(errs, "; "), 0) end
 end }
 JOBS.bank = { name = "Bank · vault", run = function()
 	if not seated() then enterCar() end
@@ -730,27 +862,24 @@ JOBS.bank = { name = "Bank · vault", run = function()
 end }
 JOBS.club = { name = "Club · safe", run = function()
 	if not seated() then enterCar() end
-	fly(ground(P.clubCar), "Club")
+	fly(ground(ROUTE.clubCar, 6), "Club")
 	leaveCar()
 	local club = waitPath(6, "Robberies", "Club Robbery", "Club")
 	if not club then error("club not loaded", 0) end
+	local errMsg
+	route(ROUTE.clubIn, "Club: to the safe")
 	if not anyEnabled(club) then
-		local chair = path("Buildings", "ErwinsClub", "Parts", "Office", "Chair", "Chair", "Seat")
-		if chair then
-			walk(standNear(chair, 2.5, chair.Parent), "Club: to the office")
-			say("Club: alarm off")
-			interact(chair, "chair", "start")
-			task.wait(0.25)
-			interact(chair, "chair", "cancel")
-			local h = hum()
-			if h and h.SeatPart then h.Sit = false; h.Jump = true; task.wait(0.3) end
-		end
-		walk(ground(standOff(P.clubBomb, P.clubCar, 18), 6), "Club: to the safe")
-		throwBomb(P.clubBomb, "Club")
-		walk(ground(standOff(P.clubBomb, P.clubCar, 30), 6), "Club: out of the blast")
+		throwBomb(ROUTE.clubBomb, "Club")
+		walk(ROUTE.clubCover - Vector3.new(0, 3, 0), "Club: out of the blast")
+		if not waitLoot(club, 12) then errMsg = "the club safe did not open (cooldown?)" end
 	end
-	if not waitLoot(club, 14) then error("the club safe did not open (cooldown?)", 0) end
-	lootAll(club, "Club")
+	if not errMsg then
+		walk(ROUTE.clubLoot - Vector3.new(0, 3, 0), "Club: to the loot")
+		lootAll(club, "Club")
+	end
+	route(ROUTE.clubOut, "Club: back to the car")
+	enterCar()
+	if errMsg then error(errMsg, 0) end
 end }
 
 local function nearestDealer()
@@ -985,8 +1114,7 @@ local function runOnce()
 	local bombsNeeded = (Farm.Bank and 1 or 0) + (Farm.Club and 1 or 0)
 	local have = bombCount()
 	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.buy, arg = bombsNeeded - have } end
-	if Farm.Storage then plan[#plan + 1] = { job = JOBS.storage } end
-	if Farm.Office then plan[#plan + 1] = { job = JOBS.office } end
+	if Farm.Storage or Farm.Office then plan[#plan + 1] = { job = JOBS.jeweler } end
 	if Farm.Bank then plan[#plan + 1] = { job = JOBS.bank } end
 	if Farm.Club then plan[#plan + 1] = { job = JOBS.club } end
 	local names = {}
@@ -1106,6 +1234,7 @@ end
 
 function Farm.Init()
 	load()
+	pcall(watchGrants)
 	Loot.Tap = Farm.Tap
 	Loot.EnsureHook()
 	watchSafes()
@@ -1117,6 +1246,8 @@ function Farm.Destroy()
 	watchOn = false
 	if Loot.Tap == Farm.Tap then Loot.Tap = nil end
 	stopLoops()
+	for _, c in ipairs(grantConns) do c:Disconnect() end
+	grantConns = {}
 	O.Destroy()
 	Farm.Notify, Farm.Changed = nil, nil
 end
