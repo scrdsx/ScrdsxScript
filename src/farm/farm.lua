@@ -1370,6 +1370,13 @@ local ROUTE = {
 		{ V(-1243.3, 7.8, 3161.4) }, { V(-1243.4, 7.7, 3154.1) }, { V(-1243.5, 7.6, 3145.9) }, { V(-1243.6, 7.9, 3137.7) },
 		{ V(-1243.7, 7.7, 3132.7) }, { V(-1243.7, 7.7, 3130.9) }, { V(-1247.6, 7.7, 3124.5) }, { V(-1250.0, 7.6, 3120.7) },
 	},
+	-- their second and third loot stop and the corridor walk out (spy run, 22.76-24.5 s)
+	bankLoot2 = { { V(-1243.8, 7.7, 3122.2) }, { V(-1237.4, 7.7, 3123.9) } },
+	bankLoot3 = { { V(-1243.7, 7.7, 3122.3) }, { V(-1249.7, 7.7, 3120.8) } },
+	bankLootOut = {
+		{ V(-1248.8, 7.7, 3122.6) }, { V(-1245.0, 7.7, 3128.7) }, { V(-1243.7, 7.7, 3131.2) }, { V(-1243.7, 7.7, 3134.4) },
+		{ V(-1243.6, 8.1, 3140.9) }, { V(-1243.5, 7.7, 3149.5) }, { V(-1243.4, 7.7, 3157.9) }, { V(-1243.3, 7.8, 3163.6) },
+	},
 	-- their way back: along the corridor, round the outside, up onto the roof and into the car
 	bankOut = {
 		{ V(-1241.6, 7.8, 3165.4) }, { V(-1236.7, 7.8, 3165.1) }, { V(-1229.5, 7.8, 3164.7) },
@@ -1564,19 +1571,14 @@ JOBS.bank = { name = "Bank · vault", run = function()
 		-- (blast -> in the car) took them 17 s; the police arrive while you stand in the bank, so it is time-boxed the same way
 		local tBlast = os.clock()
 		route(ROUTE.bankLootIn, "Bank: to the loot (their route)", 75, true)
-		lootHere(bank, "Bank", 6.5)
-		local spare = 9 - (os.clock() - tBlast)
-		if anyEnabled(bank) and spare > 2 then lootNear(bank, "Bank", spare) end
-		-- last resort for piles the server refused (a room behind a shut door): break the nearest door once, then loot again
-		local tries = 0
-		while anyEnabled(bank) and tries < 2 do
-			tries = tries + 1
-			local rest
-			for _, p in ipairs(piles(bank)) do if p:GetAttribute("Enabled") == true then rest = p; break end end
-			if not rest then break end
-			local open = punchDoor(bank, rest.Position, "Bank door")
-			lootNear(bank, "Bank", 25)
-			if not open then break end
+		lootHere(bank, "Bank", 5.7) -- they stood here 5.7 s (17.04-22.76 s of the spy run)
+		-- then their second stop at the first door (22.76-23.4 s), back to the vault end (23.4-23.6 s), and out along the corridor
+		route(ROUTE.bankLoot2, "Bank: second loot stop (their route)", 75, true)
+		lootHere(bank, "Bank", 2.2)
+		route(ROUTE.bankLoot3, "Bank: third loot stop (their route)", 75, true)
+		lootHere(bank, "Bank", 1.6)
+		if os.clock() - tBlast < 20 then
+			route(ROUTE.bankLootOut, "Bank: out of the vault (their route)", 75, true)
 		end
 	end
 	route(ROUTE.bankOut, "Bank: back to the car (their route)", 75, true)
