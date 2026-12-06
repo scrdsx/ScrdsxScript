@@ -1430,10 +1430,26 @@ end
 -- the throw only counts when the server answers it: the bomb leaves your inventory (a push arrives ~20 ms later in the recording).
 -- No answer = rejected, so it is logged with the tool's state and thrown again (re-equipped, longer wait after equipping:
 -- the recorded throw came 0.9 s after the tool was in the hand).
+-- how far from `at` is the nearest part of a charge of yours lying in Objects.Throwables (nil: none seen). The bomb leaves from where the SERVER has
+-- the body, so a charge 50+ st from the target means the server did not have you at the safe (16:19: it went off at the car roof, 71 st away, and
+-- took 84 hp off the body it thought was standing there).
+local function chargeDist(at)
+	local th = path("Objects", "Throwables")
+	if not th then return nil end
+	local best, where
+	for _, d in ipairs(th:GetDescendants()) do
+		if d:IsA("BasePart") and d:GetFullName():find(lp.Name, 1, true) then
+			local dd = (d.Position - at).Magnitude
+			if not best or dd < best then best, where = dd, d.Position end
+		end
+	end
+	return best, where
+end
 local function throwBomb(at, label)
 	for attempt = 1, 5 do
 		check()
-		throwHideUntil = attempt == 1 and os.clock() + 8 or 0 -- first try from low in the floor, a rejected throw comes up
+		local mismatch = false
+		throwHideUntil = attempt == 1 and os.clock() + 8 or 0 -- (only used when Farm.HideThrow > 0)
 		-- came up from under the floor: the server has to see the body up here before it launches anything from it (the throws that worked after
 		-- a hidden walk all had >= 1.5 s up; the ones with less went off at the car, 50+ st from the safe)
 		if Farm.Hide and attempt == 1 then task.wait(1.0) end
@@ -1515,12 +1531,30 @@ local function throwBomb(at, label)
 			-- you look. Running off at once turned the body round, the bomb flew along the run, landed at the cover and took 86 hp
 			-- (the recorded farms stand still for 0.3 s). The log line below says how long it was held.
 			while os.clock() - (Farm.ThrowAt or 0) < 0.45 do check(); task.wait(0.02) end
-			flog(label .. ": bomb thrown, run to the cover and blow it")
-			Farm.BombAt = at
-			return
+			-- let the charge land, then see WHERE it landed
+			task.wait(0.8)
+			local cd, cpos = chargeDist(at)
+			if cd and cd > 35 then
+				mismatch = true
+				flog(("%s: the charge landed %.0f st from the target (at %.0f,%.0f,%.0f): the server did not have the body at the safe. Not blowing it while it may be on top of you."):format(label, cd, cpos.X, cpos.Y, cpos.Z))
+				-- stand up here on the surface long enough for the server to catch up, then blow it only if the body is far from it
+				task.wait(3)
+				local rr = hrp()
+				if rr and (rr.Position - cpos).Magnitude > 40 then
+					fire("detonate"); task.wait(0.3); fire("detonate")
+					task.wait(2)
+					flog(label .. ": the misplaced charge is blown, throwing again")
+				else
+					flog(label .. ": the body is close to the misplaced charge, leaving it for now")
+				end
+			else
+				flog(label .. ": bomb thrown, run to the cover and blow it")
+				Farm.BombAt = at
+				return
+			end
 		end
 		throwHideUntil = 0
-		flog(label .. ": the server did not take the throw: " .. bombReport())
+		if not mismatch then flog(label .. ": the server did not take the throw: " .. bombReport()) end
 		for _, tx in ipairs(Farm.LastToasts or {}) do
 			if tx:lower():find("cannot throw more") then
 				-- an earlier charge of yours is still lying out there (thrown by hand, or one that went unnoticed): blow it, then throw again
@@ -1541,7 +1575,7 @@ local function throwBomb(at, label)
 		-- a rejected throw with the right position and tool is most likely a cooldown / state check on the server: wait it out
 		-- instead of hammering (the bank throw 80 s earlier was taken, the club's was not)
 		local waitFor = attempt == 1 and 8 or 15
-		if attempt < 5 then
+		if attempt < 5 and not mismatch then
 			flog(("%s: waiting %d s before throw %d"):format(label, waitFor, attempt + 1))
 			local w = os.clock()
 			while os.clock() - w < waitFor do check(); task.wait(0.2) end
@@ -3126,6 +3160,17 @@ local function runOnce()
 	for i, p in ipairs(plan) do
 		check()
 		O.Step(i)
+		do -- never start a flight / robbery on a low body (16:19: 16 hp into the next landing = dead)
+			local hh = hum()
+			if hh and hh.Health < 60 and (p.job == JOBS.bank or p.job == JOBS.club or p.job == JOBS.jeweler) then
+				local t0, h0 = os.clock(), hh.Health
+				flog(("hp %.0f: waiting to heal before %s"):format(h0, p.job.name))
+				while os.clock() - t0 < 90 and hh.Health < 85 do
+					check(); say(("hp %.0f: healing before the next robbery"):format(hh.Health)); task.wait(1)
+					if os.clock() - t0 > 20 and hh.Health <= h0 then break end -- not regenerating: go on
+				end
+			end
+		end
 		if (p.job == JOBS.bank or p.job == JOBS.club) and bombCount() < 1 then
 			O.Mark(i, "skip")
 			notify(p.job.name .. ": skipped, no bomb", "warn")
