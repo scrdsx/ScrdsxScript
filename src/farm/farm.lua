@@ -31,6 +31,7 @@ local R = {
 	interact = "cf383dd6-44a2-45fa-9c3c-a98d7bfc3d0b", -- (part, kindId, "start" | "stop" | "cancel")
 	bomb = "e35f3474-9e22-4fe4-9f0a-48a303241bf1",     -- (bombTool, Vector3 target)
 	box = "1424579e-9d30-4e7c-80c6-a92b4fcecf53",      -- (JewelleryStore.ElectricalBox model): power off, no range check
+	aim = "c7a728e7-c87c-4a62-b37e-5fdf782b4009",      -- (pitch): the bomb's aim-up (Q): -0.110 ... -0.875 over ~0.6 s, then the click throws
 	detonate = "efc5458a-5fcf-4ffd-a2fd-982a39e06347", -- (): the Q key; seen 0.15 s after Q, ~2 s before the club opened
 	submit = "7e0ce8e3-ae34-4748-a2cb-8d1f31e62413",   -- (): keypad code entered, the safe you are at opens
 	code = "97e00e27-b844-4234-90e0-ebbe17230213",     -- (SafeKeypad model, digits typed so far): "6", "69", "697", "6977"
@@ -533,17 +534,22 @@ local function enterCar()
 	check()
 	local s = seat()
 	if not s then error("your car is gone", 0) end
-	walk(s.Position + s.CFrame.RightVector * -4, "back to the car")
-	pin = nil
-	interact(s, "seat", "start")
-	task.wait(0.25)
-	interact(s, "seat", "stop")
-	local t = os.clock()
-	while not seated() and os.clock() - t < 2.5 do task.wait(0.05) end
-	if not seated() then
-		pcall(function() s:Sit(hum()) end) -- fallback; only works where the game lets the client seat itself
-		task.wait(0.4)
+	-- the recorded way in: stand at the seat, the seat calls "stop" + "cancel", then Humanoid.Sit = true (the weld does the rest)
+	walk(s.Position - Vector3.new(0, 1.2, 0), "back to the car")
+	local h = hum()
+	for attempt = 1, 4 do
+		check()
+		interact(s, "seat", "stop")
+		interact(s, "seat", "cancel")
+		if h then h.Sit = true end
+		local t = os.clock()
+		while not seated() and os.clock() - t < 0.8 do task.wait(0.05) end
+		if seated() then break end
+		if attempt == 2 then pcall(function() s:Sit(h) end) end
+		if attempt == 3 then interact(s, "seat", "start"); task.wait(0.25); interact(s, "seat", "stop") end
+		walk(s.Position - Vector3.new(0, 1.2, 0))
 	end
+	pin = nil
 	if not seated() then error("could not get back in the car (sit in it and press Start again)", 0) end
 	noclip = false
 end
@@ -824,12 +830,23 @@ local function throwBomb(at, label)
 		local r = hrp()
 		local c0 = bombCount()
 		say(label .. ": throwing the bomb")
+		-- the recorded throw is preceded by the aim-up: ~8 pitch values on the aim remote from -0.11 to -0.875 (about 0.65 s), the
+		-- click comes ~0.2 s after the last one; the server never saw any of that from the earlier throws
+		if remote("aim") then
+			for _, v in ipairs({ -0.110, -0.492, -0.692, -0.784, -0.832, -0.855, -0.866 }) do
+				fire("aim", v)
+				task.wait(0.07)
+			end
+			task.wait(0.17)
+		end
 		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
+		fire("aim", -0.875)
 		fire("bomb", tool, at)
 		local t = os.clock()
 		local gone = false
 		while os.clock() - t < 1.6 do
-			if bombCount() < c0 or heldBomb() == nil and tool.Parent ~= c and bombCount() <= c0 - 1 then gone = true; break end
+			-- accepted = the server took the tool out of your hand (recorded: "unequipped" 20 ms after the throw) or a bomb left the stack
+			if bombCount() < c0 or (tool.Parent ~= c and heldBomb() == nil) then gone = true; break end
 			task.wait(0.05)
 		end
 		if gone then
