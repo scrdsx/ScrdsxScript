@@ -8,7 +8,8 @@
 --   * body movers / constraints that appear (BodyVelocity, LinearVelocity, AlignPosition...)
 --   * your position, height, speed and car twice a second, plus a JUMP line whenever you move more than 40 studs between samples
 --   * seat changes, workspace.Gravity changes, robbery doors / safes / vault opening
--- Keys: ;  = put a MARK in the log,  End  = stop. Auto-stops after 15 minutes.
+-- No marking needed: every robbery step is marked by itself (vault / safe opened, in / out of a car, deaths). It stops by itself
+-- 30 s after the bank, the jeweler and the club have all been opened, or press ; or End to stop whenever. 15 minute limit.
 -- Report -> clipboard + workspace/script_watch.txt
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -212,11 +213,27 @@ end))
 
 -- robbery state
 local rob = workspace:FindFirstChild("Robberies")
+-- auto marks: which robbery an opened door / safe belongs to; all three done -> stop 30 s later (time to loot and leave)
+local doneRob, stopping = {}, false
+env.ScriptWatchOpened = function(i)
+	local cur = i
+	while cur and cur.Parent and cur.Parent ~= rob do cur = cur.Parent end
+	local root = (cur and cur.Parent == rob) and cur.Name or "?"
+	log(("==================== AUTO MARK: %s opened (%s) at %s ===================="):format(root, i.Name, hrp() and v3(hrp().Position) or "?"))
+	local n = root:lower()
+	if n:find("bank") then doneRob.bank = true elseif n:find("jewel") then doneRob.jeweler = true elseif n:find("club") then doneRob.club = true end
+	if doneRob.bank and doneRob.jeweler and doneRob.club and not stopping then
+		stopping = true
+		log("all three robbed: stopping in 30 s")
+		task.delay(30, function() finish("bank + jeweler + club all robbed") end)
+	end
+end
 if rob then
 	local function watchAttrs(i)
 		conn(i.AttributeChanged:Connect(function(a)
 			if active and (a == "Opened" or a == "Enabled" or a == "Destroyed" or a == "TimedOut" or a == "RobberyDisabled") then
 				log(("ROBBERY %s.%s = %s"):format(full(i), a, tostring(i:GetAttribute(a))))
+				if a == "Opened" and i:GetAttribute(a) == true then env.ScriptWatchOpened(i) end
 			end
 		end))
 	end
@@ -241,15 +258,10 @@ function finish(why)
 end
 env.ScriptWatch = { Finish = finish }
 
-local marks = 0
 conn(UIS.InputBegan:Connect(function(i, gp)
 	if i.KeyCode == Enum.KeyCode.End then finish("End pressed")
-	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then
-		marks = marks + 1
-		local h = hrp()
-		log(("==================== MARK %d at %s ===================="):format(marks, h and v3(h.Position) or "?"))
-	end
+	elseif i.KeyCode == Enum.KeyCode.Semicolon and not gp then finish("; pressed") end
 end))
 task.delay(900, function() finish("15 minute limit") end)
-print("[watch] recording. Now run the other script. ; = mark, End = stop.")
+print("[watch] recording. Now run the other script. Stops itself after bank + jeweler + club, or press ; / End.")
 log("recording started")
