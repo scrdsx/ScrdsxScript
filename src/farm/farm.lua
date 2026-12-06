@@ -2640,24 +2640,47 @@ local function park()
 	local m, h = car(), hum()
 	local st = seat()
 	if not (m and h and st) then error("park: no car / seat", 0) end
-	say("going under the map")
 	local rot = levelYaw(m:GetPivot())
 	local under = CFrame.new(Vector3.new(spot.X, P.parkDepth, spot.Z)) * rot
-	h.Sit = false
-	task.wait(0.05)
-	holdCar = under
-	task.wait(0.15)
-	for _ = 1, 6 do
-		if seated() then break end
-		pcall(function() st:Sit(h) end)
-		interact(st, "seat", "start")
-		task.wait(0.15)
+	-- the recorded park sits back down within ~0.1 s of the car going under: the SERVER still has the car at the street for a moment, so
+	-- the seat call passes its distance check. Waiting 0.15 s and then trying every 0.3 s (the old loop) missed that window ("could not sit
+	-- back in the car under the map", wanted 4.6, standing in the street). So: stand up, car down, then seat calls every 0.05 s at once.
+	for round = 1, 3 do
+		say(round == 1 and "going under the map" or ("going under the map (try %d)"):format(round))
+		h.Sit = false
+		task.wait(0.05)
+		holdCar = under
+		for k = 1, 30 do
+			check()
+			pcall(function() st:Sit(h) end)
+			if k <= 3 then interact(st, "seat", "start") end
+			task.wait(0.05)
+			if seated() then break end
+		end
 		interact(st, "seat", "stop")
-		task.wait(0.15)
+		if seated() then break end
+		flog(("park: try %d, could not sit back in the car under the map"):format(round))
+		holdCar = CFrame.new(Vector3.new(spot.X, spot.Y + 2, spot.Z)) * rot -- back up on the street, then again
+		task.wait(1)
 	end
 	if not seated() then
-		holdCar = CFrame.new(Vector3.new(spot.X, spot.Y + 2, spot.Z)) * rot
-		error("could not sit back in the car under the map", 0)
+		-- last resort: sit in it on the street and hover high over the city instead of standing in the open at 4 stars
+		for _ = 1, 10 do
+			local r = hrp()
+			if seated() or not r then break end
+			holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+			task.wait(0.1)
+			pcall(function() st:Sit(h) end)
+			interact(st, "seat", "start")
+			task.wait(0.1)
+			interact(st, "seat", "stop")
+		end
+		if not seated() then holdCar = nil; error("could not sit back in the car under the map", 0) end
+		holdCar = CFrame.new(Vector3.new(spot.X, spot.Y + 700, spot.Z)) * rot
+		flog("park: under the map did not work three times, hovering 700 st up instead")
+		say("hovering high up: wait out the wanted level, press Stop when you want out")
+		O.Path({}, nil)
+		return
 	end
 	holdCar = under
 	say("under the map: wait out the wanted level, press Stop when you want out")
