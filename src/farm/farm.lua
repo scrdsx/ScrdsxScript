@@ -87,6 +87,9 @@ local function load()
 end
 
 -- every farm line also goes to feyzi_farm_log.txt in the workspace folder, so a run can be read back after it went wrong
+pcall(function()
+	if isfile and isfile("feyzi_farm_log.txt") and writefile then writefile("feyzi_farm_log_prev.txt", readfile("feyzi_farm_log.txt")) end
+end)
 local fileLines = {}
 local function flog(m)
 	Log.Add("info", "farm", m, true)
@@ -1833,8 +1836,8 @@ function Farm.Start()
 	if Farm.Running then return end
 	local h = hum()
 	if not h then notify("no character", "warn"); return end
-	if not car() then notify("spawn your car first and sit in it", "warn"); return end
-	if not seated() then notify("sit in your car first", "warn"); return end
+	if not car() then notify("your car is not out (I do not know the spawn call yet): take it out once, then switch Autofarm on", "warn"); return false end
+	-- not sitting in it? the farm walks to it and gets in by itself (every job starts with that)
 	Loot.EnsureHook()
 	Loot.Tap = Farm.Tap
 	Loot.Seed(remote("interact"), { money = ID.money, item = ID.item })
@@ -1947,10 +1950,10 @@ function Farm.Init()
 	if env.FeyziAutoFarm then
 		env.FeyziAutoFarm = nil
 		task.spawn(function()
-			notify("Autofarm: after the server hop: spawn your car and sit in it, the farm starts by itself", "info")
+			notify("Autofarm: after the server hop: take your car out, the farm starts by itself", "info")
 			local t = os.clock()
 			while os.clock() - t < 300 and not Farm.Running do
-				if hum() and car() and seated() then task.wait(2); if not Farm.Running then Farm.Start() end; return end
+				if hum() and car() then task.wait(2); if not Farm.Running then Farm.Start() end; return end
 				task.wait(1)
 			end
 		end)
