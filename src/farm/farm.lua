@@ -1445,6 +1445,26 @@ local function chargeDist(at)
 	end
 	return best, where
 end
+-- a REAL walk of a few studs with the pin released: the humanoid moves by its own physics (state Running, a real velocity), which the pinned
+-- body never does. Used before a retry when the server refused a throw with nothing on screen (the club, 16:22: two silent refusals, the
+-- third throw left from the spawn point 2968 st away).
+function Farm.Wiggle()
+	local h, r = hum(), hrp()
+	if not (h and r and pin) then return end
+	local base = pin
+	local a = base.Position
+	pin = nil
+	restoreCollide()
+	for _, off in ipairs({ -5, 5, 0 }) do
+		local goal = a + base.RightVector * off
+		pcall(function() h:MoveTo(goal) end)
+		local t = os.clock()
+		while os.clock() - t < 1.2 and (Vector3.new(r.Position.X, 0, r.Position.Z) - Vector3.new(goal.X, 0, goal.Z)).Magnitude > 1.2 do check(); task.wait(0.05) end
+	end
+	local rp = hrp()
+	pin = CFrame.new(rp and rp.Position or a) * base.Rotation
+	task.wait(0.4)
+end
 local function throwBomb(at, label)
 	for attempt = 1, 5 do
 		check()
@@ -1453,6 +1473,15 @@ local function throwBomb(at, label)
 		-- came up from under the floor: the server has to see the body up here before it launches anything from it (the throws that worked after
 		-- a hidden walk all had >= 1.5 s up; the ones with less went off at the car, 50+ st from the safe)
 		if Farm.Hide and attempt == 1 then task.wait(1.0) end
+		-- the club throws were refused 10 and 22 s after the bomb was bought and taken 41 s after it; the bank's, 47 s after, always went
+		-- through. Until that is explained, nothing is thrown within 40 s of the purchase.
+		if attempt == 1 and Farm.BoughtAt and os.clock() - Farm.BoughtAt < 40 then
+			local need = 40 - (os.clock() - Farm.BoughtAt)
+			flog(("%s: the bomb was bought %.0f s ago: waiting %.0f s before the first throw"):format(label, os.clock() - Farm.BoughtAt, need))
+			say(("%s: waiting %.0f s for the bomb to be throwable"):format(label, need))
+			local w = os.clock()
+			while os.clock() - w < need do check(); task.wait(0.2) end
+		end
 		local tool = holdBomb()
 		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
 		-- face the target first: the body keeps looking along the last walked route step otherwise, and the bomb leaves the hand
@@ -1463,6 +1492,7 @@ local function throwBomb(at, label)
 			pin = CFrame.lookAt(pp, pp + (dirv.Magnitude > 3 and dirv.Unit or Vector3.new(0, 0, -1))) -- both recorded throws face -Z
 		end
 		standSolid()
+		if attempt >= 2 then pcall(Farm.Wiggle) end
 		task.wait(0.5 + attempt * 0.4)
 		do
 			-- the body and the pinned spot must agree before the throw: the club log read the body 520 st from the target (the bomb is
@@ -1491,6 +1521,12 @@ local function throwBomb(at, label)
 			task.wait(0.17)
 		end
 		flog(("%s: throw %d: tool in hand=%s dist to target=%.1f (pin %.1f) bombs=%d state=%s"):format(label, attempt, tostring(tool.Parent == c), r and (r.Position - at).Magnitude or -1, pin and (pin.Position - at).Magnitude or -1, c0, tostring(hum() and hum():GetState())))
+		do
+			-- facts for the next log: anchored / network-owned body, time since the purchase, state flags
+			local own = "?"
+			pcall(function() if isnetworkowner then own = tostring(isnetworkowner(r)) end end)
+			flog(("%s: body anchored=%s networkOwner=%s platformStand=%s sit=%s since purchase=%s s"):format(label, tostring(r and r.Anchored), own, tostring(hum() and hum().PlatformStand), tostring(hum() and hum().Sit), Farm.BoughtAt and ("%.0f"):format(os.clock() - Farm.BoughtAt) or "?"))
+		end
 		fire("aim", -0.875)
 		-- whatever text the game puts on screen in the next seconds (an error toast would say why the throw is refused)
 		local toasts, tconn = {}, nil
@@ -2859,7 +2895,7 @@ JOBS.buy = { name = "Dealer · bombs", run = function(need)
 			if bombCount() > c0 or (m0 and m and m < m0) then got = true; break end
 			task.wait(0.1)
 		end
-		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1 end
+		if got then bought = bought + 1; misses = 0; Farm.BoughtAt = os.clock(); task.wait(0.3) else misses = misses + 1 end
 	end
 	if ID.dealer then interact(d, "dealer", "cancel") end
 	closeShop()
@@ -2938,7 +2974,7 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 			if bombCount() > c0 or (m0 and m and m < m0) then got = true; if m0 and m and m < m0 then cashSeen = true end; break end
 			task.wait(0.1)
 		end
-		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1; task.wait(1.2) end
+		if got then bought = bought + 1; misses = 0; Farm.BoughtAt = os.clock(); task.wait(0.3) else misses = misses + 1; task.wait(1.2) end
 	end
 	if needBombs > 0 then flog(("sell stop: bought %d of %d (count %d -> %d, money %s)"):format(bought, needBombs, b0, bombCount(), tostring(money()))) end
 	if bought == 0 and needBombs > 0 and not cashSeen then
