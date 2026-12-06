@@ -1188,6 +1188,9 @@ local function watchGrants()
 				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock()
 				elseif type(a) == "table" and type(rawget(a, "wantedLevel")) == "number" and rawget(a, "crimes") ~= nil then
 					live.wanted, live.wantedAt = rawget(a, "wantedLevel"), os.clock()
+					-- unix time the game will clear the wanted level at (0 when not wanted)
+					local rt = rawget(a, "removeTime")
+					live.removeAt = (type(rt) == "number" and rt > 0) and rt or nil
 				elseif type(a) == "table" then
 					-- the table of every player's wanted state ({ [name] = { crimes, wantedLevel } }, pushed about every second): the only
 					-- source that is there right after a server hop; a player that is not listed is not wanted
@@ -2384,18 +2387,20 @@ function Farm.Start()
 					-- is open again is done first (and the car goes back to the safe place), and only when nothing is open: server hop
 					local tWait, hopNow = os.clock(), false
 					while alive() do
-						local w = live.wanted or 0
-						local fresh = live.wantedAt ~= nil and os.clock() - live.wantedAt < 15
-						-- the wanted table only comes while somebody is wanted: 25 s of silence while the game's other pushes DO arrive = nobody is
-						local silentOk = not fresh and live.at ~= nil and os.clock() - live.at < 15 and os.clock() - tWait >= 25
-						if silentOk then w = 0; fresh = true end
-						if not fresh and os.clock() - tWait < 900 then
-							-- never hop on a guess: leaving while wanted sends you to prison on the next server
+						-- the game does not repeat a wanted level that has not changed (the per-player table only comes now and then), so the last reading
+						-- STANDS until a newer one says otherwise or the clear-at time of our own wanted push has passed. 25 s of silence used to count as
+						-- "not wanted": it hopped at wanted 3.0 and the next server arrested us. Silence only counts when no reading ever came.
+						local w = live.wanted
+						local known = w ~= nil
+						if known and w >= 0.5 and live.removeAt and os.time() > live.removeAt + 8 then w = 0 end -- the game's own clear time is over
+						local silentOk = not known and live.at ~= nil and os.clock() - live.at < 15 and os.clock() - tWait >= 25
+						if silentOk then w, known = 0, true end
+						if not known and os.clock() - tWait < 900 then
 							say("no wanted level data yet: not hopping blind")
-						elseif w >= 0.5 and os.clock() - tWait < 900 then
+						elseif known and w >= 0.5 then
 							say(("wanted %.1f: waiting somewhere safe, then the next robbery / server hop"):format(w))
 						elseif passes < 3 and robbable() > 0 then -- a robbery that keeps failing (a code that never works) must not loop forever
-							flog(("%d robbery(ies) open again, wanted %.1f: going for it"):format(robbable(), w))
+							flog(("%d robbery(ies) open again, wanted %.1f: going for it"):format(robbable(), w or 0))
 							retry = true
 							break
 						else
@@ -2405,7 +2410,7 @@ function Farm.Start()
 						task.wait(2)
 					end
 					if hopNow and alive() then
-						flog(("run done (%d robbery job(s)), not wanted, nothing open: server hop"):format(Farm.LastRobJobs or 0))
+						flog(("run done (%d robbery job(s)), wanted=%s removeAt=%s, nothing open: server hop"):format(Farm.LastRobJobs or 0, tostring(live.wanted), tostring(live.removeAt)))
 						hopServer()
 					end
 					if not retry then break end
