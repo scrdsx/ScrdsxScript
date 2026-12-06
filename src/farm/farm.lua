@@ -21,7 +21,7 @@ local Util = __import("client/utility")
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true,
-	BuyBombs = true, Sell = true, Park = true, Repeat = false, RepeatWait = 10,
+	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
 }
@@ -52,6 +52,24 @@ local P = {
 -- what the buy call is sent with: ("Bomb", "Dealer") in the old protocol; replaced by the exact arguments the game is seen sending
 local BUY_ARGS = { "Bomb", "Dealer" }
 local DETONATE_ARGS = {}
+local COOL_SECS = 600 -- BankRobbery.RobberyTimeout; the jeweler / club show no timer, so the same is assumed
+local cool = { job = "", t = {} }
+local function coolActive(name)
+	if cool.job ~= game.JobId then return false end
+	local t = cool.t[name]
+	return t ~= nil and os.time() - t < COOL_SECS
+end
+local function coolMark(name)
+	if cool.job ~= game.JobId then cool = { job = game.JobId, t = {} } end
+	cool.t[name] = os.time()
+	pcall(function() if writefile then writefile("feyzi_farm_cool.json", game:GetService("HttpService"):JSONEncode(cool)) end end)
+end
+pcall(function()
+	if isfile and isfile("feyzi_farm_cool.json") then
+		local d = game:GetService("HttpService"):JSONDecode(readfile("feyzi_farm_cool.json"))
+		if type(d) == "table" and type(d.t) == "table" then cool = d end
+	end
+end)
 local SAVE = "feyzi_farm.json"
 local function save()
 	pcall(function()
@@ -918,7 +936,8 @@ local function watchGrants()
 		if d:IsA("RemoteEvent") then
 			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
 				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock()
-				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock() end
+				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock()
+				elseif type(a) == "table" and type(rawget(a, "wantedLevel")) == "number" and rawget(a, "crimes") ~= nil then live.wanted = rawget(a, "wantedLevel") end
 			end)
 		end
 	end
@@ -1121,7 +1140,8 @@ local function robSafe(name, label)
 	if not isOpen(safe) then
 		local pad = safe:FindFirstChild("Interact", true)
 		if not pad then error(label .. ": keypad not found", 0) end
-		if not useKeypad(pad, safe, label) then error(label .. " did not open", 0) end
+		if not useKeypad(pad, safe, label) then coolMark(name); error(label .. " did not open", 0) end
+		coolMark(name)
 	elseif not anyEnabled(safe) then
 		error(label .. " is already robbed (cooldown)", 0)
 	end
@@ -1692,17 +1712,17 @@ local function runOnce()
 	flog("bombs: " .. bombReport())
 	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.sell, arg = bombsNeeded, first = true } end
 	-- skip what is already robbed (on cooldown) instead of flying there for nothing; when it is not loaded we cannot tell, so it is tried
-	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true
-	local wantOffice = Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true
+	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true and not coolActive("StorageSafe")
+	local wantOffice = Farm.Office and robbedState("Robberies", "JewelleryStore", "Safes", "OfficeSafe") ~= true and not coolActive("OfficeSafe")
 	local skipped = {}
 	if Farm.Storage and not wantStorage then skipped[#skipped + 1] = "storage safe" end
 	if Farm.Office and not wantOffice then skipped[#skipped + 1] = "office safe" end
 	if wantStorage or wantOffice then plan[#plan + 1] = { job = JOBS.jeweler, storage = wantStorage, office = wantOffice } end
 	if Farm.Bank then
-		if bankReady() == false then skipped[#skipped + 1] = "bank" else plan[#plan + 1] = { job = JOBS.bank } end
+		if bankReady() == false or coolActive("bank") then skipped[#skipped + 1] = "bank" else plan[#plan + 1] = { job = JOBS.bank } end
 	end
 	if Farm.Club then
-		if robbedState("Robberies", "Club Robbery", "Club") == true then skipped[#skipped + 1] = "club" else plan[#plan + 1] = { job = JOBS.club } end
+		if robbedState("Robberies", "Club Robbery", "Club") == true or coolActive("club") then skipped[#skipped + 1] = "club" else plan[#plan + 1] = { job = JOBS.club } end
 	end
 	if #skipped > 0 then
 		flog("already robbed, skipped: " .. table.concat(skipped, ", "))
@@ -1724,9 +1744,13 @@ local function runOnce()
 			end
 		end
 	end
+	local robJobs = 0
+	for _, p in ipairs(plan) do if p.job == JOBS.jeweler or p.job == JOBS.bank or p.job == JOBS.club then robJobs = robJobs + 1 end end
+	Farm.LastRobJobs = robJobs
 	local names = {}
 	for i, p in ipairs(plan) do names[i] = p.job.name end
-	if Farm.Park then names[#names + 1] = "Park under the map" end
+	local doPark = Farm.Park and not (robJobs == 0 and Farm.Hop and (live.wanted or 0) < 0.5)
+	if doPark then names[#names + 1] = "Park under the map" end
 	O.SetSteps(names)
 	O.Begin()
 	flog(("run: %d step(s), bombs %d/%d"):format(#plan, have, bombsNeeded))
@@ -1739,6 +1763,8 @@ local function runOnce()
 		else
 			Farm.PlanStorage, Farm.PlanOffice = p.storage, p.office
 			local ok, err = pcall(p.job.run, p.arg)
+			if p.job == JOBS.bank and (ok or tostring(err):find("did not open")) then coolMark("bank") end
+			if p.job == JOBS.club and (ok or tostring(err):find("did not open")) then coolMark("club") end
 			if ok then
 				O.Mark(i, err == "skip" and "skip" or "done")
 			elseif err == Stop then
@@ -1758,7 +1784,7 @@ local function runOnce()
 			end
 		end
 	end
-	if Farm.Park then
+	if doPark then
 		O.Step(#plan + 1)
 		local ok, err = pcall(park)
 		if not ok then
@@ -1769,6 +1795,38 @@ local function runOnce()
 			O.Mark(#plan + 1, "done")
 		end
 	end
+end
+
+-- SERVER HOP: nothing left to rob here (everything robbed / on cooldown) and no wanted level -> another public server, with the
+-- loader queued so the script comes back by itself (and starts the farm as soon as your car is out and you sit in it)
+local function hopServer()
+	say("nothing left to rob: changing server")
+	local TS = game:GetService("TeleportService")
+	local queue = queue_on_teleport or (syn and syn.queue_on_teleport)
+	if queue then
+		pcall(queue, 'getgenv().ScrdsxLocal = nil; getgenv().FeyziAutoFarm = true; loadstring(game:HttpGet("https://raw.githubusercontent.com/scrdsx/ScrdsxScript/main/loader.lua"))()')
+	else
+		notify("your executor has no queue_on_teleport: run the script again after the hop", "warn")
+	end
+	local pick
+	pcall(function()
+		local raw = game:HttpGet(("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId))
+		local data = Http:JSONDecode(raw)
+		local ok = {}
+		for _, sv in ipairs(data.data or {}) do
+			if sv.id ~= game.JobId and type(sv.playing) == "number" and type(sv.maxPlayers) == "number" and sv.playing >= 1 and sv.playing < sv.maxPlayers - 1 then ok[#ok + 1] = sv end
+		end
+		if #ok > 0 then pick = ok[math.random(1, #ok)] end
+	end)
+	flog(pick and ("hop to server %s (%d/%d players)"):format(pick.id, pick.playing, pick.maxPlayers) or "no server list: plain teleport")
+	Farm.Hopping = true
+	local ok, err = pcall(function()
+		if pick then TS:TeleportToPlaceInstance(game.PlaceId, pick.id, lp) else TS:Teleport(game.PlaceId, lp) end
+	end)
+	if not ok then flog("hop failed: " .. tostring(err)); Farm.Hopping = false; return false end
+	task.wait(30) -- the teleport takes this script with it; if we are still here it did not go
+	Farm.Hopping = false
+	return false
 end
 
 function Farm.Start()
@@ -1809,6 +1867,16 @@ function Farm.Start()
 			end
 			if not ok then break end
 			notify("Autofarm: run finished", "success")
+			if Farm.Hop and (Farm.LastRobJobs or 0) == 0 then
+				-- wait out the wanted level first (parked under the map when there was one), then change server
+				local t = os.clock()
+				while alive() and (live.wanted or 0) >= 0.5 and os.clock() - t < 600 do
+					say(("waiting for the wanted level to drop (%.1f)"):format(live.wanted or 0))
+					task.wait(2)
+				end
+				if alive() then hopServer() end
+				break
+			end
 			if Farm.Repeat then
 				say(("waiting %d min for the next run"):format(Farm.RepeatWait))
 				if not sleep(Farm.RepeatWait * 60) then break end
@@ -1875,6 +1943,18 @@ end
 
 function Farm.Init()
 	load()
+	local env = getgenv and getgenv() or _G
+	if env.FeyziAutoFarm then
+		env.FeyziAutoFarm = nil
+		task.spawn(function()
+			notify("Autofarm: after the server hop: spawn your car and sit in it, the farm starts by itself", "info")
+			local t = os.clock()
+			while os.clock() - t < 300 and not Farm.Running do
+				if hum() and car() and seated() then task.wait(2); if not Farm.Running then Farm.Start() end; return end
+				task.wait(1)
+			end
+		end)
+	end
 	pcall(watchGrants)
 	Loot.Tap = Farm.Tap
 	Loot.EnsureHook()
