@@ -19,7 +19,7 @@ return function(M)
 		local color = o.Default or T.accent
 		local h, s, v = color:ToHSV()
 		local hit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Parent = f })
-		local sw = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.fromOffset(30, 18), BackgroundColor3 = color, BorderSizePixel = 0, Parent = f }, { corner(9) })
+		local sw = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -B.inset(compact), 0, 11), Size = UDim2.fromOffset(30, 18), BackgroundColor3 = color, BorderSizePixel = 0, Parent = f }, { corner(9) })
 		new("UIStroke", { Color = WHITE, Thickness = 1, Transparency = .82, Parent = sw })
 
 		local obj = {}
@@ -48,7 +48,7 @@ return function(M)
 		function obj:Set(c, silent) h, s, v = c:ToHSV(); refresh(); if not silent then fire(true) end end
 
 		local function build()
-			pop = new("Frame", { Size = UDim2.fromOffset(236, 262), BackgroundColor3 = T.panel, BorderSizePixel = 0, ZIndex = 60, Visible = false, Parent = win.gui }, { corner(10) })
+			pop = new("Frame", { Size = UDim2.fromOffset(236, 262), BackgroundColor3 = Color3.fromRGB(12, 14, 18), BorderSizePixel = 0, ZIndex = 60, Visible = false, Parent = win.gui }, { corner(12) })
 			new("UIStroke", { Color = T.stroke, Thickness = 1, Parent = pop })
 			new("TextLabel", { BackgroundTransparency = 1, Text = o.Name, TextSize = 13, Font = T.bold, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 				Position = UDim2.fromOffset(12, 8), Size = UDim2.new(1, -46, 0, 20), ZIndex = 61, Parent = pop })

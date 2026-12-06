@@ -58,7 +58,7 @@ local function updateBar()
 	if B.Players then t[#t + 1] = ("<b>%d</b> players"):format(#Players:GetPlayers()) end
 	if B.Police then t[#t + 1] = ("<b><font color=\"#409cff\">%d</font></b> police"):format(policeCount()) end
 	if B.Clock then t[#t + 1] = os.date("%H:%M") end
-	barText.Text = "<b><font color=\"#ff5c80\">Feyzi</font></b>   " .. table.concat(t, "   <font color=\"#3a3b46\">|</font>   ")
+	barText.Text = "<b><font color=\"#ECF0F6\">Feyzi</font></b>   " .. table.concat(t, "   <font color=\"#3A3F4A\">|</font>   ")
 end
 
 function U.SetBar(v)

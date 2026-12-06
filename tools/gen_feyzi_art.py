@@ -107,25 +107,17 @@ def sheet():
     return sh
 
 def logo(size=192):
+    # v1.1: the bare mark in white on transparent (no tile), so the window can tint it with the theme accent
     s = size * 4
-    grad = Image.new("RGBA", (s, s))
-    a, b = (255, 77, 128), (255, 154, 84)
-    px = grad.load()
-    for y in range(s):
-        for x in range(s):
-            t = (x + y) / (2 * s)
-            px[x, y] = tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3)) + (255,)
-    mask = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, s - 1, s - 1], int(s * 0.28), fill=255)
-    out = Image.new("RGBA", (s, s), (0, 0, 0, 0)); out.paste(grad, (0, 0), mask)
+    out = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(out)
     u = s / 64
     white = (255, 255, 255, 255)
     # geometric F: a stem and two bars with rounded ends, the lower bar shorter, plus a dot (the "i" of Feyzi)
-    d.rounded_rectangle([20 * u, 14 * u, 29 * u, 50 * u], 4.5 * u, fill=white)
-    d.rounded_rectangle([20 * u, 14 * u, 46 * u, 23 * u], 4.5 * u, fill=white)
-    d.rounded_rectangle([20 * u, 28 * u, 39 * u, 36 * u], 4 * u, fill=white)
-    d.ellipse([40 * u, 41 * u, 48 * u, 49 * u], fill=(255, 255, 255, 215))
+    d.rounded_rectangle([14 * u, 6 * u, 26 * u, 58 * u], 6 * u, fill=white)
+    d.rounded_rectangle([14 * u, 6 * u, 50 * u, 18 * u], 6 * u, fill=white)
+    d.rounded_rectangle([14 * u, 26 * u, 42 * u, 37 * u], 5.5 * u, fill=white)
+    d.ellipse([41 * u, 45 * u, 53 * u, 57 * u], fill=(255, 255, 255, 200))
     return out.resize((size, size), Image.LANCZOS)
 
 def b64(im):

@@ -19,6 +19,7 @@ return function(ctx)
 	tSet:Slider({ Name = "UI scale", Min = 0.7, Max = 1.4, Step = 0.05, Default = 1, Callback = function(v) win:SetScale(v) end })
 	tSet:Slider({ Name = "Blur behind the menu", Min = 0, Max = 30, Step = 1, Default = 0, Callback = function(v) win:SetBlur(v) end })
 	tSet:Toggle({ Name = "Module list (top right of the screen)", Default = true, Callback = function(v) win:SetArrayList(v) end })
+	tSet:Toggle({ Name = "Toast when a module turns on / off", Default = true, Callback = function(v) win.moduleToasts = v end })
 	-- PERFORMANCE: no FPS tab any more. The script itself is light (nothing per frame unless a visual is on); these are the optional extras.
 	tSet:Section("Performance")
 	local smartT = tSet:Toggle({ Name = "Smart boost (calm water, no grass sway, cheaper lighting)", Default = true, Callback = function(v) FPS.SetTerrain(v); FPS.SetLighting(v) end })
@@ -27,7 +28,7 @@ return function(ctx)
 	tSet:Toggle({ Name = "Unlock the FPS limit", Default = false, Callback = function(v) FPS.SetUnlock(v) end })
 	tSet:Slider({ Name = "FPS limit", Min = 30, Max = 360, Step = 10, Default = FPS.CapValue, Suffix = " fps", Callback = function(v) FPS.SetCap(v) end })
 	-- theme: accent + background as hex, applied to the window, remembered between sessions
-	local THEME_FILE = "ScrdsxScript/feyzi_theme.json"
+	local THEME_FILE = "ScrdsxScript/feyzi_theme2.json"
 	local theme = { accent = "", bg = "" }
 	local function parseHex(t)
 		t = tostring(t or ""):gsub("[#%s]", "")
@@ -67,12 +68,12 @@ return function(ctx)
 		theme.bg = toHex(col); applyTheme(final)
 	end })
 	local THEMES = {
-		{ "Feyzi (default)", UI.Palette().accent, UI.Palette().bg }, { "Ocean", Color3.fromRGB(64, 170, 255), Color3.fromRGB(8, 11, 18) },
+		{ "Silver (default)", UI.Palette().accent, UI.Palette().bg }, { "Ocean", Color3.fromRGB(96, 170, 255), Color3.fromRGB(12, 16, 24) },
 		{ "Violet", Color3.fromRGB(150, 96, 255), Color3.fromRGB(11, 9, 18) }, { "Lime", Color3.fromRGB(170, 236, 80), Color3.fromRGB(10, 12, 10) },
 		{ "Gold", Color3.fromRGB(255, 196, 70), Color3.fromRGB(14, 12, 9) }, { "Aqua", Color3.fromRGB(60, 230, 200), Color3.fromRGB(8, 14, 14) },
-		{ "Crimson", Color3.fromRGB(240, 60, 70), Color3.fromRGB(14, 9, 10) }, { "Mono", Color3.fromRGB(230, 230, 238), Color3.fromRGB(11, 11, 13) },
+		{ "Crimson", Color3.fromRGB(240, 70, 84), Color3.fromRGB(16, 12, 14) }, { "Pink (Feyzi 1.0)", Color3.fromRGB(255, 92, 128), Color3.fromRGB(10, 10, 14) },
 	}
-	local themeNames, themeName = {}, "Feyzi (default)"
+	local themeNames, themeName = {}, "Silver (default)"
 	for _, t in ipairs(THEMES) do themeNames[#themeNames + 1] = t[1] end
 	tSet:Choice({ Name = "Theme preset", NoSave = true, Options = themeNames, Default = themeName, Callback = function(v)
 		themeName = v
@@ -85,7 +86,7 @@ return function(ctx)
 	if theme.accent ~= "" or theme.bg ~= "" then task.defer(applyTheme, false) end
 	tSet:Section("Quick accent colours")
 	for _, pr in ipairs({
-		{ "Pink", Color3.fromRGB(255, 92, 128) }, { "Blue", Color3.fromRGB(64, 170, 255) }, { "Violet", Color3.fromRGB(150, 96, 255) },
+		{ "Silver", Color3.fromRGB(194, 200, 210) }, { "Blue", Color3.fromRGB(96, 170, 255) }, { "Violet", Color3.fromRGB(150, 96, 255) },
 		{ "Green", Color3.fromRGB(90, 220, 130) }, { "Gold", Color3.fromRGB(255, 196, 70) }, { "Red", Color3.fromRGB(240, 60, 70) },
 	}) do
 		tSet:Button({ Name = "Accent: " .. pr[1], Callback = function()

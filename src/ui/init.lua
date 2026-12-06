@@ -1,6 +1,6 @@
--- Feyzi UI library (entry point). The look: a dock at the top (mark, wordmark, search, fps / ping) and one floating, draggable,
--- foldable panel per tab; modules are rows whose settings fold open underneath; gradient accents (pink -> orange by default),
--- stacked controls, a gradient module list and bottom-centre toasts. Nothing runs per frame.
+-- Feyzi UI library (entry point). The look (v1.1, dashboard): one rounded window with a header (mark, name, "N active", search,
+-- close), a sidebar of tabs grouped by section, module cards in a grid and a settings pane that slides in on the right; quiet silver
+-- accent, toasts bottom right, a translucent module list top right. Nothing runs per frame.
 --   ui/theme.lua        colour tokens + palette maths
 --   ui/base.lua         helpers, row shapes, settings registry
 --   ui/window.lua       window, tabs, search, toasts, module list, configs, theme switching

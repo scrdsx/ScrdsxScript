@@ -1,5 +1,7 @@
--- ESP v3 ("Mocha", built for FPS): other players with a box (full or bracket style), a side health bar, a name pill (role dot, name,
--- distance), a detail line (wanted stars / timer, car health, flat tyres, held item), skeleton, tracers, a hover card and the police radar.
+-- ESP v4 (Feyzi 1.1 "plate" look, built for FPS): other players with a crisp 1 px box (clean, corner, filled or glow), a health
+-- well beside it (dark well, white trail that eases down after a hit, red -> yellow -> green fill, the number when the bar is tall),
+-- a dark name plate above (role stripe, name, distance, a slim health line along its bottom), a detail line (wanted stars / timer,
+-- car health, flat tyres, held item), skeleton, tracers, off-screen arrows, a hover card and the police radar.
 -- Why it is cheap:
 --   * nothing exists for a player until they are first drawn (no 30 hidden frames per player in the server)
 --   * a box is ONE frame (the bracket style is a gradient on its stroke, not 8 corner frames + 8 outline frames)
@@ -15,27 +17,29 @@ local lp = Players.LocalPlayer
 local V3 = Vector3.new
 
 local ESP = {
-	Enabled = false, Boxes = true, CornerBox = true, Fill = true, Outline = true, Skeleton = false, Names = true, Health = true, Distance = true, Tool = true,
-	Tracers = false, TracerFrom = "Bottom", TracerTo = "Feet", TracerThickness = 1.4, Wanted = true, Hover = true,
+	Enabled = false, Boxes = true, CornerBox = true, Fill = false, Outline = true, Skeleton = false, Names = true, Health = true, Distance = true, Tool = true,
+	Tracers = false, TracerFrom = "Bottom", TracerTo = "Feet", TracerThickness = 1.2, Wanted = true, Hover = true,
 	Fade = true, Radar = true, MaxDist = 900, RadarDist = 350, TextSize = 13,
 	Stars = true, CarInfo = true, Spots = false, SpotDist = 220, SpotsWantedOnly = false,
-	-- Feyzi looks: box style, colour source, name style, head dot, glowing tracers, off-screen arrows
-	BoxStyle = "Corner glow", ColorMode = "Role", CustomColor = Color3.fromRGB(255, 92, 128), NameStyle = "Pill", HeadDot = false,
-	GlowTracers = true, GlowStrength = 1, Arrows = true, ArrowRadius = 240,
+	-- looks: box style, colour source, name style, head dot, glowing tracers, off-screen arrows, health number
+	BoxStyle = "Clean", ColorMode = "Role", CustomColor = Color3.fromRGB(194, 200, 210), NameStyle = "Plate", HeadDot = false,
+	GlowTracers = false, GlowStrength = 1, Arrows = true, ArrowRadius = 240, HealthText = true,
 	Teams = { Police = true, FireDepartment = true, Citizen = true, Other = true },
 	OnPolice = nil, Info = "off",
 }
 
 local COL = {
-	Police = Color3.fromRGB(122, 172, 255), FireDepartment = Color3.fromRGB(240, 118, 98),
-	Prisoner = Color3.fromRGB(168, 162, 156), Citizen = Color3.fromRGB(245, 239, 229),
+	Police = Color3.fromRGB(96, 170, 255), FireDepartment = Color3.fromRGB(255, 120, 96),
+	Prisoner = Color3.fromRGB(170, 176, 186), Citizen = Color3.fromRGB(236, 239, 244),
 }
-local RED = Color3.fromRGB(255, 96, 86)
+local RED = Color3.fromRGB(255, 90, 106)
 local TAG = { Police = "POLICE", FireDepartment = "FIRE", Prisoner = "PRISONER" }
 local Hud = __import("core/hud")
 local BLACK = Color3.new(0, 0, 0)
-local HP_LO, HP_MID, HP_HI = Color3.fromRGB(236, 96, 80), Color3.fromRGB(236, 196, 110), Color3.fromRGB(150, 214, 140)
-local PILL_BG = Color3.fromRGB(20, 17, 15)
+local HP_LO, HP_MID, HP_HI = Color3.fromRGB(255, 77, 94), Color3.fromRGB(255, 216, 77), Color3.fromRGB(77, 224, 138)
+local PILL_BG = Color3.fromRGB(15, 18, 25)
+local WELL, WELL_IN, TRAIL = Color3.fromRGB(8, 10, 16), Color3.fromRGB(26, 29, 38), Color3.fromRGB(232, 238, 248)
+local SHEEN = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 200))
 
 local BONES_R15 = {
 	{ "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
@@ -219,11 +223,9 @@ local BRACKET = NumberSequence.new({
 local function build(e)
 	-- box: dark outline frame behind, coloured frame on top (its stroke), soft fill inside
 	e.boxO = mk("Frame", { BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 1 }, gui)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, e.boxO)
-	e.boxOS = mk("UIStroke", { Thickness = 3, Color = BLACK, Transparency = 0.55 }, e.boxO)
+	e.boxOS = mk("UIStroke", { Thickness = 3, Color = BLACK, Transparency = 0.5, LineJoinMode = Enum.LineJoinMode.Miter }, e.boxO)
 	e.box = mk("Frame", { BackgroundColor3 = COL.Citizen, BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 2 }, gui)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, e.box)
-	e.boxS = mk("UIStroke", { Thickness = 1.2, Color = COL.Citizen }, e.box)
+	e.boxS = mk("UIStroke", { Thickness = 1, Color = COL.Citizen, LineJoinMode = Enum.LineJoinMode.Miter }, e.box)
 	e.boxG = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.boxS)
 	e.boxOG = mk("UIGradient", { Transparency = BRACKET, Enabled = false }, e.boxOS)
 	-- glow: two wider, fainter strokes in the box colour behind the box (each frame can carry one UIStroke)
@@ -239,18 +241,24 @@ local function build(e)
 	e.headDot = mk("Frame", { BackgroundColor3 = COL.Citizen, BackgroundTransparency = 0.75, BorderSizePixel = 0, Visible = false, ZIndex = 3 }, gui)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.headDot)
 	e.headDotS = mk("UIStroke", { Thickness = 1.5, Color = COL.Citizen }, e.headDot)
-	-- health: thin bar on the left
-	e.hpBg = mk("Frame", { BackgroundColor3 = BLACK, BackgroundTransparency = 0.35, BorderSizePixel = 0, Visible = false, ZIndex = 2 }, gui)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.hpBg)
-	e.hp = mk("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 1, 1, -1), Size = UDim2.new(1, -2, 1, -2), BorderSizePixel = 0, BackgroundColor3 = HP_HI, ZIndex = 3 }, e.hpBg)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.hp)
-	-- name pill: role dot, name, distance (fixed width, no layout engine)
-	e.pill = mk("Frame", { AnchorPoint = Vector2.new(.5, 1), BackgroundColor3 = PILL_BG, BackgroundTransparency = 0.18, BorderSizePixel = 0, Visible = false, ZIndex = 4 }, gui)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.pill)
-	e.pillS = mk("UIStroke", { Thickness = 1, Color = COL.Citizen, Transparency = 0.8 }, e.pill)
-	e.dot = mk("Frame", { AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 8, .5, 0), Size = UDim2.fromOffset(6, 6), BorderSizePixel = 0, BackgroundColor3 = COL.Citizen, ZIndex = 5 }, e.pill)
+	-- health well on the left: dark rim, inner well, a white trail that eases down after damage, the fill on top (lighter at its top)
+	e.hpBg = mk("Frame", { BackgroundColor3 = WELL, BackgroundTransparency = 0.37, BorderSizePixel = 0, Visible = false, ZIndex = 2 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 2) }, e.hpBg)
+	local well = mk("Frame", { Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = WELL_IN, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 3 }, e.hpBg)
+	e.trail = mk("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 1), BackgroundColor3 = TRAIL, BorderSizePixel = 0, ZIndex = 3 }, well)
+	e.hp = mk("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, BackgroundColor3 = HP_HI, ZIndex = 4 }, well)
+	mk("UIGradient", { Rotation = 90, Color = SHEEN }, e.hp)
+	e.hpTxt = mk("TextLabel", { AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(30, 12), BackgroundTransparency = 1, Font = Enum.Font.BuilderSansBold, TextSize = 11,
+		TextColor3 = Hud.TEXT, TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.45, TextXAlignment = Enum.TextXAlignment.Right, Text = "", Visible = false, ZIndex = 4 }, gui)
+	-- name plate: role stripe, name, distance (fixed width, no layout engine), a slim health line along the bottom
+	e.pill = mk("Frame", { AnchorPoint = Vector2.new(.5, 1), BackgroundColor3 = PILL_BG, BackgroundTransparency = 0.2, BorderSizePixel = 0, Visible = false, ZIndex = 4 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 5) }, e.pill)
+	e.pillS = mk("UIStroke", { Thickness = 1, Color = Color3.new(1, 1, 1), Transparency = 0.9, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, e.pill)
+	e.dot = mk("Frame", { AnchorPoint = Vector2.new(0, .5), Position = UDim2.new(0, 5, .5, 0), Size = UDim2.new(0, 2, 1, -9), BorderSizePixel = 0, BackgroundColor3 = COL.Citizen, ZIndex = 5 }, e.pill)
 	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.dot)
-	e.nameL = mk("TextLabel", { Position = UDim2.fromOffset(19, 0), Size = UDim2.new(1, -19, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.BuilderSansBold,
+	e.plateHp = mk("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -2), Size = UDim2.new(1, -24, 0, 2), BackgroundColor3 = HP_HI, BorderSizePixel = 0, ZIndex = 5 }, e.pill)
+	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, e.plateHp)
+	e.nameL = mk("TextLabel", { Position = UDim2.fromOffset(13, 0), Size = UDim2.new(1, -13, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.BuilderSansBold,
 		TextSize = ESP.TextSize, TextColor3 = Hud.TEXT, TextXAlignment = Enum.TextXAlignment.Left, Text = "", ZIndex = 5 }, e.pill)
 	e.distL = mk("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -9, 0, 0), Size = UDim2.new(0, 60, 1, 0), BackgroundTransparency = 1, Font = Enum.Font.BuilderSansMedium,
 		TextSize = ESP.TextSize - 2, TextColor3 = Hud.SUB, TextXAlignment = Enum.TextXAlignment.Right, Text = "", ZIndex = 5 }, e.pill)
@@ -269,7 +277,7 @@ local function buildBones(e)
 	for i = 1, #BONES_R15 do e.bones[i] = line(2) end
 end
 
-local PARTS = { "boxO", "box", "glow1", "glow2", "headDot", "hpBg", "pill", "info", "lineO", "line" }
+local PARTS = { "boxO", "box", "glow1", "glow2", "headDot", "hpBg", "hpTxt", "pill", "info", "lineO", "line" }
 
 -- off-screen arrow (its own life: shown while the player is NOT on screen, so it is not one of the PARTS hide() handles)
 local function buildArrow(e)
@@ -364,7 +372,7 @@ end
 
 local function hoverInfo(e, hum, role, col, d, wanted)
 	local plr = e.plr
-	local lines = { ("<b><font color=\"%s\">%s</font></b>  <font color=\"#a0a8b2\">@%s</font>"):format(hex(col), plr.DisplayName, plr.Name) }
+	local lines = { ("<b><font color=\"%s\">%s</font></b>  <font color=\"#969CA8\">@%s</font>"):format(hex(col), plr.DisplayName, plr.Name) }
 	lines[#lines + 1] = ("Team  <b>%s</b>"):format(role)
 	lines[#lines + 1] = ("Health  <b>%d / %d</b>"):format(math.floor(hum.Health + .5), math.floor(hum.MaxHealth + .5))
 	lines[#lines + 1] = ("Distance  <b>%d st</b>"):format(math.floor(d))
@@ -378,7 +386,7 @@ local function hoverInfo(e, hum, role, col, d, wanted)
 		end
 		if car then
 			local ft = tostring(car:GetAttribute("flatTires") or "")
-			lines[#lines + 1] = ft ~= "" and ("Flat tyres  <b><font color=\"#e74c3c\">%s</font></b>"):format(ft) or "Flat tyres  <b>none</b>"
+			lines[#lines + 1] = ft ~= "" and ("Flat tyres  <b><font color=\"#FF5A6A\">%s</font></b>"):format(ft) or "Flat tyres  <b>none</b>"
 			local fuel = tonumber(car:GetAttribute("currentFuel"))
 			if fuel then lines[#lines + 1] = ("Fuel  <b>%d</b>"):format(math.floor(fuel)) end
 			lines[#lines + 1] = ("Armor level  <b>%s</b>"):format(tostring(car:GetAttribute("armorLevel") or "?"))
@@ -391,7 +399,7 @@ local function hoverInfo(e, hum, role, col, d, wanted)
 			local sec = math.max(0, math.floor(workspace:GetServerTimeNow() - since))
 			s = s .. ("  %d:%02d"):format(math.floor(sec / 60), sec % 60)
 		end
-		lines[#lines + 1] = "<b><font color=\"#e74c3c\">WANTED" .. s .. "</font></b>"
+		lines[#lines + 1] = "<b><font color=\"#FF5A6A\">WANTED" .. s .. "</font></b>"
 		if e.bounty then lines[#lines + 1] = ("Bounty  <b>%d</b>"):format(math.floor(e.bounty)) end
 	end
 	return table.concat(lines, "\n")
@@ -486,17 +494,17 @@ local function slowTick(e, plr, ch, hrp, hum, role, col, wanted, now)
 	local bits = {}
 	if wanted and ESP.Wanted then
 		local since = tonumber(hrp:GetAttribute("StartTime"))
-		if ESP.Stars and e.stars then bits[#bits + 1] = ("<font color=\"#ff6056\">%s</font>"):format(starText(e.stars))
+		if ESP.Stars and e.stars then bits[#bits + 1] = ("<font color=\"#FF5A6A\">%s</font>"):format(starText(e.stars))
 		elseif since then
 			local s = math.max(0, math.floor(workspace:GetServerTimeNow() - since))
-			bits[#bits + 1] = ("<font color=\"#ff6056\">WANTED %d:%02d</font>"):format(math.floor(s / 60), s % 60)
-		else bits[#bits + 1] = "<font color=\"#ff6056\">WANTED</font>" end
+			bits[#bits + 1] = ("<font color=\"#FF5A6A\">WANTED %d:%02d</font>"):format(math.floor(s / 60), s % 60)
+		else bits[#bits + 1] = "<font color=\"#FF5A6A\">WANTED</font>" end
 	end
 	if ESP.CarInfo and e.carFrac and (e.carReal or e.carFrac < 0.995) then
 		bits[#bits + 1] = ("<font color=\"%s\">CAR %d%%</font>"):format(hex(hpColor(e.carFrac)), math.floor(e.carFrac * 100 + .5))
 	end
-	if ESP.CarInfo and e.car and tostring(e.car:GetAttribute("flatTires") or "") ~= "" then bits[#bits + 1] = "<font color=\"#ff6056\">FLAT</font>" end
-	if e.toolName then bits[#bits + 1] = ("<font color=\"#ecd3ac\">%s</font>"):format(e.toolName) end
+	if ESP.CarInfo and e.car and tostring(e.car:GetAttribute("flatTires") or "") ~= "" then bits[#bits + 1] = "<font color=\"#FF5A6A\">FLAT</font>" end
+	if e.toolName then bits[#bits + 1] = ("<font color=\"#C2C8D2\">%s</font>"):format(e.toolName) end
 	e.infoText = table.concat(bits, "   ")
 end
 
@@ -563,7 +571,7 @@ local function update()
 						local style = ESP.BoxStyle
 						local cornered = style == "Corner" or style == "Corner glow"
 						prop(e, "bk", e.boxG, "Enabled", cornered); prop(e, "bok", e.boxOG, "Enabled", cornered)
-						local ft = ESP.Fill and (0.88 + trQ * 0.12) or 1
+						local ft = (style == "Filled" and (0.8 + trQ * 0.2)) or (ESP.Fill and (0.9 + trQ * 0.1)) or 1
 						prop(e, "fc", e.box, "BackgroundColor3", c); prop(e, "ft", e.box, "BackgroundTransparency", ft)
 						if ESP.Outline then rect(e, e.boxO, x0, y0, w, h); prop(e, "ot", e.boxOS, "Transparency", 0.55 + trQ * 0.45) end
 					end
@@ -591,17 +599,33 @@ local function update()
 					end
 
 					-- health bar (left side), not for far players
+					local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+					local fq = math.floor(frac * 40 + .5) / 40
 					local hpOn = ESP.Health and not far
 					vis(e.hpBg, hpOn)
 					if hpOn then
-						local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-						local fq = math.floor(frac * 40 + .5) / 40
-						rect(e, e.hpBg, x0 - 6, y0, 3, h)
+						local bw = math.clamp(h * 0.035, 3, 5)
+						rect(e, e.hpBg, x0 - bw - 5, y0 - 1, bw + 2, h + 2)
 						if e.p.hf ~= fq then
 							e.p.hf = fq
-							e.hp.Size = UDim2.new(1, -2, fq, -2 * fq)
+							e.hp.Size = UDim2.fromScale(1, fq)
 							e.hp.BackgroundColor3 = hpColor(fq)
 						end
+						-- the trail: snaps up on heal, eases down after a hit (written only while it moves)
+						local dt = math.min(now - (e.hpT or now), 0.1)
+						e.hpT = now
+						local tr = e.trailF or fq
+						if tr < fq then tr = fq elseif tr > fq then tr = tr + (fq - tr) * (1 - math.exp(-dt * 4)); if tr - fq < 0.004 then tr = fq end end
+						e.trailF = tr
+						local tq = math.floor(tr * 200 + .5) / 200
+						if e.p.tf ~= tq then e.p.tf = tq; e.trail.Size = UDim2.fromScale(1, tq) end
+					end
+					local htOn = hpOn and ESP.HealthText and h > 60 and fq < 1
+					vis(e.hpTxt, htOn and true or false)
+					if htOn then
+						rect(e, e.hpTxt, x0 - 12, y0 + h * (1 - fq) - 6, 30, 12)
+						prop(e, "htx", e.hpTxt, "Text", tostring(math.floor(hum.Health + .5)))
+						prop(e, "htc", e.hpTxt, "TextColor3", hpColor(fq))
 					end
 
 					-- name pill above the box: dot, name, distance
@@ -617,14 +641,20 @@ local function update()
 							e.nameL.TextSize = ts; e.distL.TextSize = ts - 2
 							local nw = nameT ~= "" and textW(nameT, ts, Enum.Font.BuilderSansBold) or 0
 							local dw = distT ~= "" and (textW(distT, ts - 2, Enum.Font.BuilderSansMedium) + 8) or 0
-							e.pw, e.ph = math.floor(19 + nw + dw + 10), ts + 9
+							e.pw, e.ph = math.floor(13 + nw + dw + 10), ts + 11
 							e.distL.Size = UDim2.new(0, dw, 1, 0)
 						end
 						rect(e, e.pill, cx, y0 - 4, e.pw or 60, e.ph or 22)
 						prop(e, "dc", e.dot, "BackgroundColor3", c)
-						prop(e, "sc", e.pillS, "Color", c)
 						local clean = ESP.NameStyle == "Text"
-						prop(e, "pt", e.pill, "BackgroundTransparency", clean and 1 or (0.18 + trQ * 0.6))
+						prop(e, "pt", e.pill, "BackgroundTransparency", clean and 1 or (0.2 + trQ * 0.6))
+						local phOn = not clean and ESP.Health and not far
+						prop(e, "phv", e.plateHp, "Visible", phOn)
+						if phOn and e.p.phf ~= fq then
+							e.p.phf = fq
+							e.plateHp.Size = UDim2.new(fq, -24 * fq, 0, 2)
+							e.plateHp.BackgroundColor3 = hpColor(fq)
+						end
 						prop(e, "pse", e.pillS, "Enabled", not clean)
 						prop(e, "dv", e.dot, "Visible", not clean)
 						prop(e, "nst", e.nameL, "TextStrokeTransparency", clean and 0.35 or 1)
