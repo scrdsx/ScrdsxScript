@@ -560,6 +560,51 @@ local function walk(to, label)
 end
 -- follow a recorded route (root-part positions). A step can carry an action done on arrival:
 --   { pos, sit = seatPath }  -> interact with that seat (start, then cancel), as the recorded farm does on the way
+-- put the body back on solid ground: the routes run with noclip, which leaves the humanoid in Freefall at the throw spot; the
+-- clean recorded runs threw standing (state Running, v=0), mine threw falling and the bomb never reached the door
+local function standSolid()
+	noclip = false
+	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
+	collideWas = {}
+	local h = hum()
+	local t = os.clock()
+	while h and os.clock() - t < 1 do
+		local st = h:GetState()
+		if st == Enum.HumanoidStateType.Running or st == Enum.HumanoidStateType.Landed or st == Enum.HumanoidStateType.RunningNoPhysics then break end
+		check(); task.wait(0.05)
+	end
+	flog(("standing: state %s after %.2f s"):format(h and tostring(h:GetState()) or "?", os.clock() - t))
+end
+-- 12 s of eyes on the blast: every Explosion (position, radius, distance to you), the bomb object under Objects.Throwables, your hp
+local function traceBlast(label)
+	local cs = {}
+	local function done() for _, c in ipairs(cs) do pcall(function() c:Disconnect() end) end end
+	local function me() local r = hrp(); return r and r.Position or nil end
+	local function seen(d)
+		if d:IsA("Explosion") then
+			local m = me()
+			flog(("%s: EXPLOSION at (%.1f,%.1f,%.1f) radius %.0f, %.1f st from you, hp %s"):format(label, d.Position.X, d.Position.Y, d.Position.Z, d.BlastRadius, m and (m - d.Position).Magnitude or -1, tostring(hum() and hum().Health)))
+		end
+	end
+	cs[#cs + 1] = workspace.DescendantAdded:Connect(seen)
+	local th = path("Objects", "Throwables")
+	if th then
+		cs[#cs + 1] = th.ChildAdded:Connect(function(c)
+			local ok, cf = pcall(function() return c:IsA("Model") and c:GetPivot() or c.CFrame end)
+			local m = me()
+			flog(("%s: throwable '%s' appeared at %s, %.1f st from you"):format(label, c.Name, ok and cf and ("(%.1f,%.1f,%.1f)"):format(cf.X, cf.Y, cf.Z) or "?", (ok and cf and m) and (m - cf.Position).Magnitude or -1))
+		end)
+	end
+	local h0 = hum()
+	if h0 then
+		local last = h0.Health
+		cs[#cs + 1] = h0.HealthChanged:Connect(function(hp)
+			if hp < last - 0.5 then local m = me(); flog(("%s: hp %.0f -> %.0f at %s"):format(label, last, hp, m and ("(%.0f,%.0f,%.0f)"):format(m.X, m.Y, m.Z) or "?")) end
+			last = hp
+		end)
+	end
+	task.delay(12, done)
+end
 local function seatAt(pathList)
 	local s = path(table.unpack(pathList))
 	if not s then flog("seat not loaded: " .. table.concat(pathList, ".")); return end
@@ -888,6 +933,7 @@ local function throwBomb(at, label)
 			local dirv = Vector3.new(at.X - pp.X, 0, at.Z - pp.Z)
 			pin = CFrame.lookAt(pp, pp + (dirv.Magnitude > 3 and dirv.Unit or Vector3.new(0, 0, -1))) -- both recorded throws face -Z
 		end
+		standSolid()
 		task.wait(0.5 + attempt * 0.4)
 		local c = char()
 		local r = hrp()
@@ -906,6 +952,7 @@ local function throwBomb(at, label)
 		fire("aim", -0.875)
 		fire("bomb", tool, at)
 		Farm.ThrowAt = os.clock()
+		traceBlast(label)
 		-- the recorded throw is followed by the aim-down values 0.06 s and 0.12 s later
 		task.wait(0.06); fire("aim", -0.766)
 		task.wait(0.06); fire("aim", -0.273)
@@ -949,21 +996,21 @@ local function bombProbe(at, label)
 		flog(label .. ": bomb parts near the target: " .. (#out > 0 and table.concat(out, " | ") or "none"))
 	end)
 end
--- blow the charge 0.5 s after the throw (the recorded ones: 0.24-1.05 s) and run at once to the recorded cover (~40 st): every run with the cover 59-90 st
+-- blow the charge `delay` s after the throw (recorded: bank 1.05 s, club 0.24 s) and run at once to the recorded cover (~40 st): every run with the cover 59-90 st
 -- away left the safe shut, the recorded ones (22-39 st) opened it; the blast comes ~2 s after the call
-local function walkCover(cover, at, label, text)
+local function walkCover(cover, at, label, text, delay)
 	local tThrow = os.clock()
 	local sent = false
 	local function blow()
 		if sent then return end
 		sent = true
 		if remote("detonate") then fire("detonate", table.unpack(DETONATE_ARGS)) end
-		flog(("%s: detonate sent %.2f s after the throw, %.0f st from the charge"):format(label, os.clock() - tThrow, pin and (pin.Position - at).Magnitude or -1))
+		flog(("%s: detonate sent %.2f s after the throw, %.0f st from the charge"):format(label, os.clock() - (Farm.ThrowAt or tThrow), pin and (pin.Position - at).Magnitude or -1))
 	end
 	local watcher = task.spawn(function()
 		while not sent and alive() do
 			local p = pin and pin.Position
-			if os.clock() - (Farm.ThrowAt or tThrow) >= 0.5 then blow() end
+			if os.clock() - (Farm.ThrowAt or tThrow) >= (delay or 1) then blow() end
 			task.wait()
 		end
 	end)
@@ -991,6 +1038,14 @@ local function detonate(opened, label)
 	local ctrl = findInv()
 	for attempt = 1, 1 do
 		check()
+		-- the backup call can blow a bomb that is NOT where it should be (it did, at the cover: dead): get 110 st away from the
+		-- charge first, then call
+		local at, r = Farm.BombAt, hrp()
+		if at and r then
+			local off = Vector3.new(r.Position.X - at.X, 0, r.Position.Z - at.Z)
+			local dir = off.Magnitude > 1 and off.Unit or Vector3.new(0, 0, 1)
+			pcall(walk, at + dir * 110 + Vector3.new(0, 20, 0), label .. ": far away before the second call")
+		end
 		say(label .. ": detonating")
 		local ok1, e1 = false, nil
 		for _, c in ipairs(#invAll > 0 and invAll or { ctrl }) do
@@ -1373,7 +1428,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 	local errMsg
 	if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) then
 		throwBomb(ROUTE.bankBomb, "Bank")
-		walkCover(ROUTE.bankCover, ROUTE.bankBomb, "Bank", "Bank: out of the blast")
+		walkCover(ROUTE.bankCover, ROUTE.bankBomb, "Bank", "Bank: out of the blast", 1.0) -- recorded: 1.05 s
 		detonate(function()
 			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
 			return vaultDoor ~= nil and vaultDoor:GetAttribute("Opened") == true
@@ -1414,7 +1469,7 @@ JOBS.club = { name = "Club · safe", run = function()
 	route(ROUTE.clubIn, "Club: to the safe")
 	if not anyEnabled(club) then
 		throwBomb(ROUTE.clubBomb, "Club")
-		walkCover(ROUTE.clubCover, ROUTE.clubBomb, "Club", "Club: out of the blast")
+		walkCover(ROUTE.clubCover, ROUTE.clubBomb, "Club", "Club: out of the blast", 0.3) -- recorded: 0.24 s
 		detonate(function() return club:GetAttribute("Opened") == true or anyEnabled(club) end, "Club")
 		if not waitLoot(club, 8) then bombProbe(ROUTE.clubBomb, "Club"); errMsg = "the club safe did not open (cooldown?)" end
 	end
