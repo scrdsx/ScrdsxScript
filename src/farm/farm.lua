@@ -649,9 +649,37 @@ local function fly(dest, label)
 		holdCar = CFrame.new(Vector3.new(from.X, y, from.Z)) * rot
 		task.wait(0.1)
 	end
-	-- one jump to just over the spot
-	holdCar = CFrame.new(over) * rot
+	-- sideways at the top, then DOWN IN STEPS: the single diagonal jump from hundreds of studs up to 30 over the spot is what shook the
+	-- character out of the seat on the park flights (log 14:16: seated right after the jump, 4 s later 98 st away, 67 hp of fall damage and
+	-- dead; the same thing at 14:07 and three times before). Vertical steps are what the climb does and it never lost anybody.
+	holdCar = CFrame.new(Vector3.new(over.X, top, over.Z)) * rot
 	task.wait(0.15)
+	do
+		local yy = top
+		while yy > over.Y + 1 do
+			check()
+			if not seated() then
+				local st, h = seat(), hum()
+				for _ = 1, 14 do
+					local r = hrp()
+					if seated() or not (r and st and h) then break end
+					holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+					task.wait(0.05)
+					pcall(function() st:Sit(h) end)
+					interact(st, "seat", "start")
+					task.wait(0.05)
+					interact(st, "seat", "stop")
+				end
+				flog(("descent: thrown out at y %.0f, re-seated: %s"):format(yy, tostring(seated())))
+				if not seated() then holdCar = nil; error("thrown out of the car during the descent", 0) end
+			end
+			yy = math.max(over.Y, yy - math.max(Farm.Step, 50))
+			holdCar = CFrame.new(Vector3.new(over.X, yy, over.Z)) * rot
+			task.wait(0.1)
+		end
+	end
+	holdCar = CFrame.new(over) * rot
+	task.wait(0.1)
 	do
 		local r0, h0 = hrp(), hum()
 		flog(("fly %s: after the jump seated=%s hp=%s state=%s, %.0f st from the car"):format(label, tostring(seated()), h0 and ("%.0f"):format(h0.Health) or "?",
