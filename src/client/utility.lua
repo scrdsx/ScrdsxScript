@@ -10,7 +10,7 @@ local lp = Players.LocalPlayer
 
 local U = {
 	Fov = false, FovValue = 90, ZoomKey = Enum.KeyCode.C, ZoomFov = 30, Zooming = false,
-	AntiAfk = true, Bar = false, BarParts = { Fps = true, Ping = true, Players = true, Police = true, Clock = true, Money = true, Earned = true, Session = true },
+	AntiAfk = true, Bar = false, BarParts = { Fps = true, Ping = true, Players = true, Police = true, Clock = true, Money = true, Earned = true, Pending = true, Session = true },
 }
 
 local BIND = "ScrdsxFov"
@@ -92,8 +92,56 @@ local function readMoney()
 	M.src = "none"
 	return nil
 end
+-- STOLEN MONEY (held until your wanted level drops; the game pays it into your cash then, and that payout counts as earned).
+-- Read from, in order: a number in the player-data table whose key says "stolen", a "stolen" attribute on you / your character /
+-- its root part, or the phone's "Stolen Money" panel text ("49.67k €" -> 49670, so this one is rounded the way the phone rounds).
+local SUFFIX = { k = 1e3, K = 1e3, m = 1e6, M = 1e6, b = 1e9, B = 1e9 }
+local function parseMoney(str)
+	str = tostring(str or ""):gsub("[^%d%.%-kKmMbB]", "") -- drops spaces, commas and the currency sign (€ is 3 bytes)
+	local n, suf = str:match("^(%-?%d+%.?%d*)([kKmMbB]?)$")
+	if not n then return nil end
+	return tonumber(n) * (SUFFIX[suf] or 1)
+end
+local P = { key = nil, label = nil, lastFind = -99 }
+local function attrStolen(inst)
+	if not inst then return nil end
+	local ok, at = pcall(inst.GetAttributes, inst)
+	if not ok then return nil end
+	for k, v in pairs(at) do if type(v) == "number" and k:lower():find("stolen", 1, true) then return v end end
+	return nil
+end
+local function findPhoneLabel()
+	local pg = lp:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	for _, d in ipairs(pg:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text:lower():gsub("%s+", " ") == "stolen money" then
+			for _, sib in ipairs(d.Parent:GetChildren()) do
+				if sib ~= d and sib:IsA("TextLabel") and parseMoney(sib.Text) then return sib end
+			end
+		end
+	end
+	return nil
+end
+local function readPending()
+	local d = M.data
+	if d and isData(d) then
+		if P.key and type(rawget(d, P.key)) == "number" then M.pendSrc = "game data"; return d[P.key] end
+		for k, v in pairs(d) do
+			if type(k) == "string" and type(v) == "number" and k:lower():find("stolen", 1, true) then P.key = k; M.pendSrc = "game data"; return v end
+		end
+	end
+	local ch = lp.Character
+	local v = attrStolen(lp) or attrStolen(ch) or attrStolen(ch and ch:FindFirstChild("HumanoidRootPart"))
+	if v then M.pendSrc = "attribute"; return v end
+	if not (P.label and P.label.Parent) and os.clock() - P.lastFind > 10 then P.lastFind = os.clock(); P.label = findPhoneLabel() end
+	if P.label and P.label.Parent then M.pendSrc = "phone"; return parseMoney(P.label.Text) end
+	M.pendSrc = "not found yet"
+	return nil
+end
+
 -- runs twice a second whether the bar is shown or not, so the session total is right when you turn the bar on later
 local function trackMoney()
+	M.pending = readPending()
 	local v = readMoney()
 	if not v then return end
 	if not M.start then M.start, M.last, M.since = v, v, os.clock(); return end
@@ -134,6 +182,7 @@ local function updateBar()
 		if hrs > 1 / 60 then e = e .. ("  <font color=\"#969CA8\">%s/h</font>"):format(short(M.earned / hrs)) end
 		t[#t + 1] = e
 	end
+	if B.Pending and M.pending and M.pending > 0 then t[#t + 1] = ("<b><font color=\"#F2B84B\">%s</font></b> stolen"):format(num(M.pending)) end
 	if B.Session then t[#t + 1] = dur(os.clock() - M.t0) end
 	if B.Clock then t[#t + 1] = os.date("%H:%M") end
 	barText.Text = "<b><font color=\"#ECF0F6\">Feyzi</font></b>   " .. table.concat(t, "   <font color=\"#3A3F4A\">|</font>   ")

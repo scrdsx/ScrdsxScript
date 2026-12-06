@@ -18,12 +18,15 @@ return function(ctx)
 	mBar:Toggle({ Name = "Clock", Default = true, Callback = function(v) Utility.BarParts.Clock = v end })
 	mBar:Toggle({ Name = "Your cash", Default = true, Callback = function(v) Utility.BarParts.Money = v end })
 	mBar:Toggle({ Name = "Earned this session (+ per hour)", Default = true, Callback = function(v) Utility.BarParts.Earned = v end })
+	mBar:Toggle({ Name = "Stolen money (paid when your wanted level drops)", Default = true, Callback = function(v) Utility.BarParts.Pending = v end })
 	mBar:Toggle({ Name = "Session length", Default = true, Callback = function(v) Utility.BarParts.Session = v end })
 	local lSrc = mBar:Label({ Name = "Cash read from", Value = "-" })
+	local lPend = mBar:Label({ Name = "Stolen money read from", Value = "-" })
 	local SRC = { data = "game data", leaderstats = "leaderstats", none = "not found yet" }
 	task.spawn(function()
 		while ctx.alive() do
 			lSrc:Set(SRC[Utility.Money.src] or "-")
+			lPend:Set(Utility.Money.pendSrc or "-")
 			task.wait(2)
 		end
 	end)
