@@ -598,6 +598,9 @@ local function bombsIn(t, depth, seen, want)
 	return n
 end
 local ownData
+-- live copies of what the server pushes ("money", n) / ("inventory", t) on its data remote; the tables found in memory can be
+-- stale copies (money read the same in two runs while bombs were bought in between), so these win once they arrive
+local live = {}
 local function playerData()
 	local d = Util.Money and Util.Money.data
 	if d and type(rawget(d, "money")) == "number" then return d end
@@ -617,6 +620,7 @@ local function findData()
 	flog("player data " .. (playerData() and "found" or "NOT found"))
 end
 local function money()
+	if type(live.money) == "number" then return live.money end
 	local d = playerData()
 	return d and rawget(d, "money") or nil
 end
@@ -624,6 +628,7 @@ end
 -- bombs you really carry: inventory entries named "Bomb" (no count field = 1), or bomb tools. The old version also counted
 -- any number stored under a "bomb" key anywhere in the data (stats, shop info) and read 4-5 bombs that did not exist.
 local function invOf()
+	if type(live.inventory) == "table" then return live.inventory end
 	local d = playerData()
 	local inv = d and rawget(d, "inventory")
 	if type(inv) == "table" then return inv end
@@ -791,7 +796,8 @@ local function watchGrants()
 	for _, d in ipairs(home:GetChildren()) do
 		if d:IsA("RemoteEvent") then
 			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
-				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock() end
+				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock()
+				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock() end
 			end)
 		end
 	end
@@ -1253,18 +1259,24 @@ JOBS.buy = { name = "Dealer · bombs", run = function(need)
 	end
 	if not ID.dealer then openShop(d) end
 	if ID.dealer then interact(d, "dealer", "stop"); task.wait(0.4) end
-	local tries = 0
-	while bombCount() - start < need and tries < need + 3 do
+	local bought, misses = 0, 0
+	while bought < need and misses < 2 do
 		check()
-		tries = tries + 1
-		say(("Dealer: buying bombs (%d/%d)"):format(bombCount() - start, need))
+		say(("Dealer: buying bombs (%d/%d)"):format(bought, need))
+		local c0, m0 = bombCount(), money()
 		fire("buy", table.unpack(BUY_ARGS))
-		task.wait(0.5)
+		local t, got = os.clock(), false
+		while os.clock() - t < 2 do
+			local m = money()
+			if bombCount() > c0 or (m0 and m and m < m0) then got = true; break end
+			task.wait(0.1)
+		end
+		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1 end
 	end
 	if ID.dealer then interact(d, "dealer", "cancel") end
 	closeShop()
 	flog(("bombs %d -> %d"):format(start, bombCount()))
-	if bombCount() - start < need then notify(("Dealer: only got %d of %d bombs (money?)"):format(bombCount() - start, need), "warn") end
+	if bought < need then notify(("Dealer: only got %d of %d bombs (money?)"):format(bought, need), "warn") end
 	enterCar()
 end }
 
@@ -1322,16 +1334,23 @@ JOBS.sell = { name = "Dealer · sell gold", run = function(bombsWanted)
 		flog(("sell: gold %d -> %d, money %s -> %s"):format(gold, left, tostring(cash0), tostring(money())))
 		if left > 0 then notify(("Dealer: %d gold did not sell (send me feyzi_farm_log.txt)"):format(left), "warn") end
 	end
-	local b0 = bombCount()
-	for _ = 1, needBombs + 2 do
-		if bombCount() - b0 >= needBombs then break end
+	-- one buy at a time, and only the next one after the server answered (bomb count up or money down); a bomb is 1125
+	local b0, bought, misses, cashSeen = bombCount(), 0, 0, false
+	while bought < needBombs and misses < 2 do
 		check()
-		say(("Dealer: buying bombs (%d/%d)"):format(bombCount() - b0, needBombs))
+		say(("Dealer: buying bombs (%d/%d)"):format(bought, needBombs))
+		local c0, m0 = bombCount(), money()
 		fire("buy", table.unpack(BUY_ARGS))
-		task.wait(0.5)
+		local t, got = os.clock(), false
+		while os.clock() - t < 2 do
+			local m = money()
+			if bombCount() > c0 or (m0 and m and m < m0) then got = true; if m0 and m and m < m0 then cashSeen = true end; break end
+			task.wait(0.1)
+		end
+		if got then bought = bought + 1; misses = 0; task.wait(0.3) else misses = misses + 1 end
 	end
-	if needBombs > 0 then flog(("sell stop bombs %d -> %d"):format(b0, bombCount())) end
-	if bombCount() - b0 < needBombs then
+	if needBombs > 0 then flog(("sell stop: bought %d of %d (count %d -> %d, money %s)"):format(bought, needBombs, b0, bombCount(), tostring(money()))) end
+	if bought == 0 and needBombs > 0 and not cashSeen then
 		-- the buy from the seat did nothing: get out and buy at the counter (finds the shop call by itself)
 		flog("buy from the car did not add bombs, buying on foot")
 		local ok, e = pcall(JOBS.buy.run, needBombs - (bombCount() - b0))
