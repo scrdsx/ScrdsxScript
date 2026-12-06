@@ -1,6 +1,9 @@
 -- script_spy.lua : records EVERYTHING another script does while it runs, so its farm can be rebuilt properly.
 -- Run THIS first, then run the other script and let it do a full loop (dealer, bank, club, jeweler, park). Do not run Feyzi with it.
--- Stops by itself 45 s after bank + jeweler + club are all opened, or press End (or ; when not typing). 20 minute limit.
+-- Stops by itself 45 s after bank + jeweler + club are all opened, or press End (or ; when not typing). 30 minute limit.
+-- v2: also traces thrown bombs (where they land / rest / attach), every Explosion (radius), destroyed robbery pieces, every health loss
+-- with your position + distance to the bombs + who stands near, the car spawning, robbery geometry. M = note in the log.
+-- Works while you play BY HAND too (best: rob the bank yourself, take the car out yourself, die if that is what happens).
 --
 -- What it records (EXEC = done by an executor script, i.e. the other script; game = done by the game's own code):
 --   SOURCE    every chunk the other script loadstrings is SAVED to workspace/script_spy/src_N.lua, every HttpGet URL is logged
@@ -481,6 +484,183 @@ if rob then
 	for _, r in ipairs(rob:GetChildren()) do log(("ROBBERY start %s attrs=%s"):format(r.Name, fmt(r:GetAttributes()))) end
 end
 log(("start: me=%s car=%s gravity=%s"):format(hrp() and v3(hrp().Position) or "?", myCar() and v3(myCar():GetPivot().Position) or "none", tostring(workspace.Gravity)))
+
+-- BOMB / EXPLOSION / HEALTH TRACE (v2) ----------------------------------------------------------------------------------------------
+-- Works with ANY script or by hand: where a thrown bomb really lands and rests, what it welds to, every Explosion (radius!), what
+-- gets destroyed, every health loss with your position, the distance to each bomb and who else stands near, and the car spawning.
+local bombs, destroyedLines, lastDmg = {}, 0, {}
+local function nm(d) return d.Name:lower() end
+local function bombish(d)
+	local n = nm(d)
+	return n:find("bomb", 1, true) or n:find("explo", 1, true) or n:find("blast", 1, true) or n:find("c4", 1, true) or n:find("charge", 1, true)
+end
+local function posOf(d)
+	if d:IsA("BasePart") then return d.Position end
+	if d:IsA("Model") then local ok, cf = pcall(d.GetPivot, d); if ok then return cf.Position end end
+	if d:IsA("Explosion") then return d.Position end
+	return nil
+end
+local function mine(d)
+	local c, bpk = lp.Character, lp:FindFirstChild("Backpack")
+	if c and d:IsDescendantOf(c) then return true end
+	if bpk and d:IsDescendantOf(bpk) then return true end
+	local cur = d
+	while cur and cur ~= workspace do
+		if cur.Name == "KryptonClientDebug" then return true end
+		cur = cur.Parent
+	end
+	return false
+end
+local function meDist(p) local h = hrp(); return (h and p) and (h.Position - p).Magnitude or -1 end
+local function nearOthers(pos, r)
+	local seen, list = {}, {}
+	pcall(function()
+		for _, part in ipairs(workspace:GetPartBoundsInRadius(pos, r)) do
+			local m = part.Parent
+			local hm = m and m:FindFirstChildOfClass("Humanoid")
+			if hm and m ~= lp.Character and not seen[m] and #list < 6 then
+				seen[m] = true
+				list[#list + 1] = ("%s(%.0fst,hp%.0f)"):format(m.Name, (part.Position - pos).Magnitude, hm.Health)
+			end
+		end
+	end)
+	return #list > 0 and table.concat(list, ",") or "none"
+end
+conn(workspace.DescendantAdded:Connect(function(d)
+	if not active then return end
+	if d:IsA("Explosion") then
+		local p = d.Position
+		log(("EXPLOSION at %s radius=%.1f pressure=%.0f visible=%s dist to me=%.1f parent=%s | bombs known: %d"):format(v3(p), d.BlastRadius, d.BlastPressure, tostring(d.Visible), meDist(p), full(d.Parent), (function() local n = 0; for _ in pairs(bombs) do n = n + 1 end; return n end)()))
+		return
+	end
+	if (d:IsA("BasePart") or d:IsA("Model")) and bombish(d) and not mine(d) then
+		local par = d.Parent
+		if par and par ~= workspace and bombish(par) then return end -- only the top of a bomb, not each of its parts
+		local p = posOf(d)
+		bombs[d] = { born = os.clock(), last = p, rested = false }
+		log(("BOMB born %s [%s] at %s dist to me=%.1f parent=%s attrs=%s"):format(full(d), d.ClassName, p and v3(p) or "?", meDist(p), full(d.Parent), fmt(d:GetAttributes())))
+	end
+end))
+conn(workspace.DescendantRemoving:Connect(function(d)
+	if not active then return end
+	if bombs[d] then
+		log(("BOMB gone %s after %.2f s, last at %s (dist to me %.1f)"):format(d.Name, os.clock() - bombs[d].born, bombs[d].last and v3(bombs[d].last) or "?", meDist(bombs[d].last)))
+		bombs[d] = nil
+		return
+	end
+	-- pieces of a robbery that disappear (a blown vault door, a destroyed door)
+	if rob and d:IsDescendantOf(rob) and destroyedLines < 80 then
+		local p = posOf(d)
+		if p and (d:IsA("BasePart") and d.Size.Magnitude > 3 or d:IsA("Model")) then
+			destroyedLines = destroyedLines + 1
+			log(("ROBBERY removed %s at %s (dist to me %.1f)"):format(full(d), v3(p), meDist(p)))
+		end
+	end
+end))
+conn(workspace.DescendantAdded:Connect(function(d)
+	if not active or not (d:IsA("WeldConstraint") or d:IsA("Weld") or d:IsA("RopeConstraint")) then return end
+	local cur = d.Parent
+	while cur and cur ~= workspace do
+		if bombs[cur] then
+			local a1 = d:IsA("RopeConstraint") and d.Attachment1 or d.Part1
+			log(("BOMB %s attached via %s to %s"):format(cur.Name, d.ClassName, a1 and full(a1) or "?"))
+			return
+		end
+		cur = cur.Parent
+	end
+end))
+-- positions of every tracked bomb while it flies / rests, plus a 0.25 s trace of your health and distance while bombs exist
+local lastB, lastTrace, afterBomb = 0, 0, 0
+conn(RunService.Heartbeat:Connect(function()
+	if not active then return end
+	local now = os.clock()
+	local any = false
+	if now - lastB >= 0.1 then
+		lastB = now
+		for d, b in pairs(bombs) do
+			any = true
+			local p = posOf(d)
+			if p and (not b.last or (p - b.last).Magnitude > 0.7) then
+				log(("BOMB %s moved to %s (v=%.0f, %.1f s old, dist to me %.1f)"):format(d.Name, v3(p), d:IsA("BasePart") and d.AssemblyLinearVelocity.Magnitude or -1, now - b.born, meDist(p)))
+				b.last, b.rested = p, false
+			elseif p and not b.rested and now - b.born > 0.5 then
+				b.rested = true
+				log(("BOMB %s RESTING at %s (%.1f s after it appeared, dist to me %.1f)"):format(d.Name, v3(p), now - b.born, meDist(p)))
+			end
+		end
+	end
+	if any then afterBomb = now end
+	if now - afterBomb < 12 and now - lastTrace >= 0.25 then
+		lastTrace = now
+		local c = lp.Character
+		local hm = c and c:FindFirstChildOfClass("Humanoid")
+		local ds = {}
+		for d, b in pairs(bombs) do ds[#ds + 1] = ("%.0f"):format(meDist(b.last)) end
+		local h = hrp()
+		log(("BTRACE hp=%s me=%s dist to bombs=[%s]"):format(hm and ("%.0f"):format(hm.Health) or "?", h and v3(h.Position) or "?", table.concat(ds, ",")))
+	end
+end))
+-- every health loss (what, where, how far from each bomb, who is standing near) and the death with its last hits
+local function watchHealth(c)
+	local hm = c:WaitForChild("Humanoid", 10)
+	if not hm then return end
+	local last = hm.Health
+	conn(hm.HealthChanged:Connect(function(hp)
+		if not active then return end
+		local d = hp - last
+		last = hp
+		if d > -0.5 then return end
+		local h = hrp()
+		local ds = {}
+		for bd, b in pairs(bombs) do ds[#ds + 1] = ("%s %.0fst"):format(bd.Name, meDist(posOf(bd) or b.last)) end
+		local line = ("HEALTH %.0f -> %.0f (%+.0f) me=%s state=%s bombs=[%s] near=%s"):format(hp - d, hp, d, h and v3(h.Position) or "?", hm:GetState().Name, table.concat(ds, ", "), h and nearOthers(h.Position, 60) or "?")
+		log(line)
+		lastDmg[#lastDmg + 1] = line
+		if #lastDmg > 6 then table.remove(lastDmg, 1) end
+	end))
+	conn(hm.Died:Connect(function()
+		local h = hrp()
+		log(("==================== MARK: YOU DIED at %s ===================="):format(h and v3(h.Position) or "?"))
+		for _, l in ipairs(lastDmg) do log("  last hit: " .. l) end
+	end))
+end
+if lp.Character then task.spawn(watchHealth, lp.Character) end
+conn(lp.CharacterAdded:Connect(function(c) lastDmg = {}; task.spawn(watchHealth, c) end))
+-- the car appearing / disappearing: the remote call right before it in the log is the car spawn call
+local function watchVehicles(v)
+	conn(v.ChildAdded:Connect(function(c) if c.Name == lp.Name then log(("==================== MARK: YOUR CAR SPAWNED at %s ===================="):format(posOf(c) and v3(posOf(c)) or "?")) end end))
+	conn(v.ChildRemoved:Connect(function(c) if c.Name == lp.Name then log("==================== MARK: YOUR CAR REMOVED ====================") end end))
+end
+if workspace:FindFirstChild("Vehicles") then watchVehicles(workspace.Vehicles) end
+conn(workspace.ChildAdded:Connect(function(c) if c.Name == "Vehicles" then watchVehicles(c) end end))
+-- geometry of the robberies once at the start: where the vault door / safes / piles really are (bounding boxes)
+local function geo(i, tag)
+	local ok, cf, size = pcall(function()
+		if i:IsA("Model") then return i:GetBoundingBox() end
+		if i:IsA("BasePart") then return i.CFrame, i.Size end
+	end)
+	if ok and cf then log(("GEO %s %s centre=%s size=%s attrs=%s"):format(tag, i.ClassName, v3(cf.Position), v3(size), fmt(i:GetAttributes()))) end
+end
+if rob then
+	task.spawn(function()
+		for _, r in ipairs(rob:GetChildren()) do
+			geo(r, "robbery " .. r.Name)
+			local n = 0
+			for _, d in ipairs(r:GetChildren()) do
+				if n < 14 then n = n + 1; geo(d, "  " .. r.Name .. "." .. d.Name) end
+			end
+		end
+	end)
+end
+-- M = drop a note in the log (press it when you throw / when something goes wrong); the camera and body direction at every click
+conn(UIS.InputBegan:Connect(function(i, gp)
+	if i.KeyCode == Enum.KeyCode.M and not gp then
+		log(("==================== NOTE (M) me=%s ===================="):format(hrp() and v3(hrp().Position) or "?"))
+	elseif i.UserInputType == Enum.UserInputType.MouseButton1 and hrp() then
+		local cam = workspace.CurrentCamera
+		log(("AIM click: body look=%s camera look=%s"):format(v3(hrp().CFrame.LookVector), cam and v3(cam.CFrame.LookVector) or "?"))
+	end
+end))
 
 -- FINISH ----------------------------------------------------------------------------------------------------------------------------
 local function summary(why)
