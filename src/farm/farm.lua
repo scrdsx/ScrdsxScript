@@ -560,6 +560,19 @@ local function fly(dest, label)
 		local sp = seat()
 		local gap = (r and sp) and (r.Position - sp.Position).Magnitude or -1
 		flog(("landed: seated=%s, %.0f st between you and the seat"):format(tostring(seated()), gap))
+		-- shaken out of the seat on touchdown but right beside the car (club, 7 st): sit straight back in instead of failing the job
+		if not seated() and gap >= 0 and gap < 40 then
+			local st, h = seat(), hum()
+			for n = 1, 5 do
+				if seated() or not (st and h) then break end
+				pcall(function() st:Sit(h) end)
+				interact(st, "seat", "start")
+				task.wait(0.15)
+				interact(st, "seat", "stop")
+				task.wait(0.2)
+			end
+			flog(("re-seated after the landing: %s"):format(tostring(seated())))
+		end
 		if not seated() then error(("not in the car after the flight (%.0f st from the seat)"):format(gap), 0) end
 	end
 end
@@ -1650,6 +1663,22 @@ local function registerKey(r)
 	local p = registerPos(r)
 	return "reg:" .. (p and ("%d,%d,%d"):format(p.X, p.Y, p.Z) or r:GetFullName())
 end
+-- an open, flat spot 28-46 st from `pos` with the sky above it, at the register's height: where the car is put down
+local function carSpot(pos)
+	for _, rad in ipairs({ 28, 36, 46 }) do
+		for i = 0, 15 do
+			local a = i / 16 * math.pi * 2
+			local p = pos + Vector3.new(math.cos(a) * rad, 0, math.sin(a) * rad)
+			local hit = workspace:Raycast(p + Vector3.new(0, 40, 0), Vector3.new(0, -80, 0), rayParams())
+			if hit and math.abs(hit.Position.Y - pos.Y) < 4 and hit.Normal.Y > 0.95 then
+				local up = workspace:Raycast(hit.Position + Vector3.new(0, 2, 0), Vector3.new(0, 40, 0), rayParams())
+				if not up then return hit.Position end
+			end
+		end
+	end
+	flog("Register: no open ground near it, landing at the register")
+	return ground(pos, 6)
+end
 local function registerList()
 	local out = {}
 	local me = (pin and pin.Position) or (hrp() and hrp().Position)
@@ -1677,13 +1706,19 @@ end
 local function robRegister(entry)
 	local r, pos = entry.inst, entry.pos
 	if not seated() then enterCar() end
-	fly(ground(pos, 6), "Register")
+	-- the car lands on open ground well away from the building (landing next to / on it threw the car about and it fell under the map)
+	fly(carSpot(pos), "Register")
 	leaveCar()
 	local part = r:IsA("BasePart") and r or r:FindFirstChildWhichIsA("BasePart", true)
-	local stand = part and standNear(part, 3, r) or (pos - Vector3.new(0, 3, 0))
+	local stand = part and standNear(part, 2.2, r) or (pos - Vector3.new(0, 3, 0))
 	walk(stand, "Register: to the register", 75, true)
+	do
+		local mp = hrp()
+		flog(("Register: standing %.1f st from it, Health=%s"):format(mp and (mp.Position - pos).Magnitude or -1, tostring(r:GetAttribute("Health"))))
+	end
 	say("Register: punching it")
 	local broke = false
+	local hp0 = r:GetAttribute("Health")
 	for n = 1, 30 do
 		check()
 		if pin then
@@ -1697,6 +1732,9 @@ local function robRegister(entry)
 			broke = true
 			break
 		end
+		-- the last run: 30 punches took only 6 of 48 health. Say what each batch does, and give up early when nothing lands
+		if n % 4 == 0 then flog(("Register: %d punches, Health=%s"):format(n, tostring(r:GetAttribute("Health")))) end
+		if n == 8 and hp0 ~= nil and r:GetAttribute("Health") == hp0 then flog("Register: 8 punches did no damage, giving up on this one"); break end
 	end
 	if not broke then flog(("Register: still intact after 30 punches (Health=%s, TimedOut=%s)"):format(tostring(r:GetAttribute("Health")), tostring(r:GetAttribute("TimedOut")))) end
 	coolMark(registerKey(r)) -- tried once: not again this server for 10 min whatever happened
