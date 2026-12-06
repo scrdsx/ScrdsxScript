@@ -652,8 +652,32 @@ local function fly(dest, label)
 	-- sideways at the top, then DOWN IN STEPS: the single diagonal jump from hundreds of studs up to 30 over the spot is what shook the
 	-- character out of the seat on the park flights (log 14:16: seated right after the jump, 4 s later 98 st away, 67 hp of fall damage and
 	-- dead; the same thing at 14:07 and three times before). Vertical steps are what the climb does and it never lost anybody.
-	holdCar = CFrame.new(Vector3.new(over.X, top, over.Z)) * rot
-	task.wait(0.15)
+	-- the sideways leg in hops of at most 350 st (a 1855 st teleport in one frame threw you out of the seat on the first frame, 3 times)
+	do
+		local cx, cz = from.X, from.Z
+		local dx, dz = over.X - cx, over.Z - cz
+		local n = math.max(1, math.ceil(math.sqrt(dx * dx + dz * dz) / 350))
+		for i = 1, n do
+			check()
+			if not seated() then
+				local st, h = seat(), hum()
+				for _ = 1, 14 do
+					local r = hrp()
+					if seated() or not (r and st and h) then break end
+					holdCar = CFrame.new(r.Position - Vector3.new(0, 2.5, 0)) * rot
+					task.wait(0.05)
+					pcall(function() st:Sit(h) end)
+					interact(st, "seat", "start")
+					task.wait(0.05)
+					interact(st, "seat", "stop")
+				end
+				flog(("hop %d/%d: thrown out, re-seated: %s"):format(i, n, tostring(seated())))
+				if not seated() then holdCar = nil; error("thrown out of the car during the flight", 0) end
+			end
+			holdCar = CFrame.new(Vector3.new(cx + dx * i / n, top, cz + dz * i / n)) * rot
+			task.wait(0.12)
+		end
+	end
 	do
 		local yy = top
 		while yy > over.Y + 1 do
@@ -684,6 +708,22 @@ local function fly(dest, label)
 		local r0, h0 = hrp(), hum()
 		flog(("fly %s: after the jump seated=%s hp=%s state=%s, %.0f st from the car"):format(label, tostring(seated()), h0 and ("%.0f"):format(h0.Health) or "?",
 			h0 and tostring(h0:GetState()) or "?", r0 and (r0.Position - m:GetPivot().Position).Magnitude or -1))
+	end
+	do
+		-- far destinations are not streamed in yet: sinking onto "nothing" dropped the car to y -1600 (the character followed and died). Hover
+		-- over the spot until the ground under it exists.
+		local tw, hit = os.clock(), nil
+		while os.clock() - tw < 5 do
+			check()
+			hit = workspace:Raycast(dest + Vector3.new(0, 40, 0), Vector3.new(0, -120, 0), rayParams())
+			if hit then break end
+			task.wait(0.1)
+		end
+		if not hit then
+			flog(("fly %s: no ground loaded under (%.0f,%.0f,%.0f) after 5 s, not sinking into the void"):format(label, dest.X, dest.Y, dest.Z))
+			holdCar = nil
+			error("the destination is not loaded (no ground under it)", 0)
+		end
 	end
 	-- sink onto it at 40 studs/s
 	holdCar = nil
@@ -873,6 +913,24 @@ local function enterCar()
 	local s = seat()
 	if not s and ensureCar(12) then s = seat() end
 	if not s then error("your car is gone", 0) end
+	do
+		-- the seat can be hundreds of studs away or under the map (it fell to y -1600 once): walking there dragged the character through
+		-- the void and killed it. Bring the car to the character instead.
+		local r0 = hrp()
+		local m0 = car()
+		if r0 and m0 and ((s.Position - r0.Position).Magnitude > 120 or s.Position.Y < -40) then
+			local gp = ground(r0.Position + Vector3.new(0, 5, 0), 30)
+			flog(("enter car: the seat is %.0f st away (y %.0f): bringing the car to you"):format((s.Position - r0.Position).Magnitude, s.Position.Y))
+			startLoops()
+			pin = nil
+			holdCar = CFrame.new(gp + Vector3.new(6, 4, 0)) * levelYaw(m0:GetPivot())
+			task.wait(0.4)
+			holdCar = nil
+			for _, pt in ipairs(partsOf(m0)) do pt.AssemblyLinearVelocity = ZERO; pt.AssemblyAngularVelocity = ZERO end
+			task.wait(0.3)
+			s = seat() or s
+		end
+	end
 	-- stand beside the driver's door like before (that way worked every time), then the server-side seat call (start, stop) first,
 	-- the recorded stop + cancel + Humanoid.Sit second, and Seat:Sit last
 	local side = s.Position + s.CFrame.RightVector * -4
