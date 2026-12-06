@@ -869,7 +869,7 @@ local function throwBomb(at, label)
 		if pin then
 			local pp = pin.Position
 			local dirv = Vector3.new(at.X - pp.X, 0, at.Z - pp.Z)
-			if dirv.Magnitude > 0.5 then pin = CFrame.lookAt(pp, pp + dirv.Unit) end
+			pin = CFrame.lookAt(pp, pp + (dirv.Magnitude > 3 and dirv.Unit or Vector3.new(0, 0, -1))) -- both recorded throws face -Z
 		end
 		task.wait(0.5 + attempt * 0.4)
 		local c = char()
@@ -925,17 +925,11 @@ local function bombProbe(at, label)
 		flog(label .. ": bomb parts near the target: " .. (#out > 0 and table.concat(out, " | ") or "none"))
 	end)
 end
--- blow the charge 0.15 s after the throw (the timing of the recorded farm; waiting until you are far away left the vault shut) and
--- run at once to a cover 90 st away: the blast comes ~2 s after the call, the run takes ~1.5 s
+-- blow the charge 0.15 s after the throw (recorded) and run at once to the recorded cover (~40 st): every run with the cover 59-90 st
+-- away left the safe shut, the recorded ones (22-39 st) opened it; the blast comes ~2 s after the call
 local function walkCover(cover, at, label, text)
 	local tThrow = os.clock()
 	local sent = false
-	local off = cover - at
-	if off.Magnitude < 85 then
-		local flat = Vector3.new(off.X, 0, off.Z)
-		flat = flat.Magnitude > 1 and flat.Unit or Vector3.new(1, 0, 0)
-		cover = at + flat * 90 + Vector3.new(0, 20, 0)
-	end
 	local function blow()
 		if sent then return end
 		sent = true
@@ -959,9 +953,19 @@ local function detonate(opened, label)
 	-- throwBomb already sent the detonate call; the blast comes ~2 s later, so wait for it and only then try again (a second
 	-- call while the first is still counting down is what made explosions land on top of you)
 	local t = os.clock()
-	while os.clock() - t < 6 do check(); if opened() then return true end; task.wait(0.1) end
+	local lastTrace = 0
+	while os.clock() - t < 6 do
+		check()
+		if opened() then return true end
+		if os.clock() - lastTrace >= 1 then
+			lastTrace = os.clock()
+			local h, r = hum(), hrp()
+			flog(("%s: waiting for the blast: hp %d, %.0f st from the charge, %.1f s after the throw"):format(label, h and h.Health or -1, (r and Farm.BombAt) and (r.Position - Farm.BombAt).Magnitude or -1, os.clock() - t))
+		end
+		task.wait(0.1)
+	end
 	local ctrl = findInv()
-	for attempt = 1, 2 do
+	for attempt = 1, 1 do
 		check()
 		say(label .. ": detonating")
 		local ok1, e1 = false, nil
@@ -1174,7 +1178,7 @@ local ROUTE = {
 		{ V(-1781.2, 45.2, 3054.8) }, { V(-1781.5, 45.2, 3037.0) }, { V(-1783.5, 45.2, 3035.1) }, { V(-1839.2, 45.2, 3019.0) }, { V(-1840.5, 21.4, 3018.8) },
 		{ V(-1844.1, 6.5, 3012.7) }, { V(-1787.7, 11.1, 3011.8) }, { V(-1752.9, 11.0, 3014.4), sit = CLUB_CHAIR }, { V(-1744.3, 11.0, 3015.0) },
 	},
-	clubBomb = V(-1743.0, 2.0, 3011.5), clubCover = V(-1744.1, 11.1, 3050.0), clubLoot = V(-1744.1, 11.1, 3013.0),
+	clubBomb = V(-1742.5, 8.1, 3010.3), clubCover = V(-1744.1, 11.1, 3050.0), clubLoot = V(-1744.1, 11.1, 3013.0),
 	clubOut = {
 		{ V(-1744.0, 11.0, 3015.1) }, { V(-1765.6, 11.1, 3013.4), sit = CLUB_CHAIR }, { V(-1787.0, 11.1, 3011.8) }, { V(-1844.3, 5.4, 3012.2) },
 		{ V(-1840.5, 21.6, 3018.8) }, { V(-1839.4, 45.0, 3018.9) }, { V(-1782.4, 45.2, 3035.5) }, { V(-1781.2, 45.2, 3053.4) },
@@ -1183,7 +1187,7 @@ local ROUTE = {
 	bankCar = V(-1206.2, 57.3, 3122.2),
 	-- straight from the roof to the bomb spot (the walk goes through walls); the recorded way round the outside is not needed
 	bankIn = { { V(-1243.1, 7.7, 3143.3) } },
-	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1210.6, 59.7, 3122.5), -- the roof, 69 st from the bomb (22 st killed you)
+	bankBomb = V(-1242.2, 2.5, 3143.0), bankCover = V(-1243.3, 7.8, 3183.0), -- 40 st behind the thrower down the recorded -Z line (the club recording survived 39 st; every run with a cover 59+ st away left the safe shut)
 	-- loot stops (each picks up everything within 10 st), the two punch spots, and what is looted after each door
 	bankVaultLoot = { V(-1243.6, 7.8, 3136.8), V(-1244.0, 7.7, 3130.4), V(-1247.3, 7.7, 3125.0), V(-1250.0, 7.7, 3120.7) },
 	bankDoor1 = V(-1237.2, 7.6, 3123.9), bankDoor1Loot = { V(-1235.6, 8.8, 3123.4), V(-1231.2, 7.9, 3124.0) },
