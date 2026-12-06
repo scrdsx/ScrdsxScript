@@ -679,42 +679,75 @@ findInv = function()
 	end
 	return invCtrl
 end
+local function heldBomb()
+	local c = char()
+	if not c then return nil end
+	for _, t in ipairs(c:GetChildren()) do
+		if t:IsA("Tool") and t.Name:lower():find("bomb") then return t end
+	end
+	return nil
+end
+local function waitHeld(secs)
+	local t = os.clock()
+	while os.clock() - t < secs do
+		local tool = heldBomb()
+		if tool then return tool end
+		task.wait(0.05)
+	end
+	return nil
+end
+-- what the game thinks you carry, for the log when equipping fails
+local function bombReport()
+	local parts = { ("count=%d team=%s"):format(bombCount(), tostring(lp.Team)) }
+	pcall(function()
+		local d = playerData()
+		local inv = d and rawget(d, "inventory")
+		if type(inv) == "table" then
+			for cat, list in pairs(inv) do
+				if type(list) == "table" then
+					for _, e in pairs(list) do
+						if type(e) == "table" and type(rawget(e, "name")) == "string" and rawget(e, "name"):lower():find("bomb") then
+							parts[#parts + 1] = ("%s:%s x%s"):format(tostring(cat), rawget(e, "name"), tostring(rawget(e, "count") or "1?"))
+						end
+					end
+				end
+			end
+		end
+	end)
+	local tools = {}
+	for _, holder in ipairs({ lp:FindFirstChild("Backpack"), char() }) do
+		if holder then for _, t in ipairs(holder:GetChildren()) do if t:IsA("Tool") then tools[#tools + 1] = holder.Name .. "/" .. t.Name end end end
+	end
+	parts[#parts + 1] = "tools: " .. (#tools > 0 and table.concat(tools, ", ") or "none")
+	return table.concat(parts, " | ")
+end
+-- the recorded farm fires the equip remote with ("Bomb") and the tool is in the hand 0.03 s later; that goes first now,
+-- the other ways only when it did nothing
 local function holdBomb()
 	local h = hum()
-	local c = char()
-	local inHand = c and c:FindFirstChildWhichIsA("Tool")
-	if inHand and inHand.Name:lower():find("bomb") then return inHand end
+	local tool = heldBomb()
+	if tool then return tool end
+	pcall(function() h:UnequipTools() end)
 	local list = bombTools()
 	if list[1] then
 		pcall(function() h:EquipTool(list[1]) end)
-		task.wait(0.15)
-		return list[1]
+		tool = waitHeld(0.5)
+		if tool then return tool end
 	end
-	local function inHandBomb(secs)
-		local t = os.clock()
-		while os.clock() - t < secs do
-			local tool = c and c:FindFirstChildWhichIsA("Tool")
-			if tool and tool.Name:lower():find("bomb") then return tool end
-			task.wait(0.05)
+	if remote("equip") then
+		for attempt = 1, 2 do
+			fire("equip", "Bomb")
+			tool = waitHeld(1.2)
+			if tool then return tool end
+			flog(("equip remote: no bomb in hand (attempt %d)"):format(attempt))
 		end
-		return nil
 	end
-	-- 1) the game's own inventory controller (a table with equipTool), found once in memory
 	local ctrl = findInv()
 	if ctrl then
 		pcall(ctrl.equipTool, ctrl, "Bomb")
-		local tool = inHandBomb(0.6)
-		if tool then return tool end
-		pcall(ctrl.equipTool, "Bomb")
-		tool = inHandBomb(0.6)
-		if tool then return tool end
+		tool = waitHeld(0.8)
+		if tool then flog("bomb equipped through the inventory controller"); return tool end
 	end
-	-- 2) a learned equip remote
-	if fire("equip", "Bomb") then
-		local tool = inHandBomb(1)
-		if tool then return tool end
-	end
-	-- 3) the hotbar: press 1..9 until a bomb is in hand
 	local keys = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
 	local vim = game:GetService("VirtualInputManager")
 	for _, k in ipairs(keys) do
@@ -724,10 +757,11 @@ local function holdBomb()
 			task.wait(0.03)
 			vim:SendKeyEvent(false, Enum.KeyCode[k], false, game)
 		end)
-		local tool = inHandBomb(0.3)
+		tool = waitHeld(0.3)
 		if tool then flog("bomb equipped with hotbar key " .. k); return tool end
 	end
 	pcall(function() h:UnequipTools() end)
+	flog("no bomb in hand: " .. bombReport())
 	return nil
 end
 local function throwBomb(at, label)
@@ -743,6 +777,7 @@ end
 -- KEYPAD: hold the keypad ("start"), the server answers with (keypad model, you, true) = "type the code"; then the code call, then
 -- "cancel". Measured: answer ~1.1 s after arriving, code ~1.5 s later, safe open 0.5 s after the code, loot enabled ~5.7 s after that.
 local grants, grantConns = {}, {}
+local keypadReport
 local function watchGrants()
 	for _, c in ipairs(grantConns) do c:Disconnect() end
 	grantConns = {}
@@ -757,16 +792,41 @@ local function watchGrants()
 		end
 	end
 end
+-- every attribute on the keypad, the safe and the store, plus who stands near the keypad (another robber blocks it)
+keypadReport = function(pad, safe)
+	local out = {}
+	local function attrs(x, tag)
+		if not x then return end
+		local a = {}
+		for k, v in pairs(x:GetAttributes()) do a[#a + 1] = k .. "=" .. tostring(v) end
+		out[#out + 1] = tag .. "{" .. table.concat(a, ",") .. "}"
+	end
+	attrs(pad, "pad"); attrs(pad.Parent, "keypad"); attrs(safe, "safe"); attrs(safe:FindFirstChild("Door"), "door")
+	attrs(path("Robberies", "JewelleryStore"), "store")
+	local near = {}
+	for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do
+		local r = pl ~= lp and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")
+		if r and (r.Position - pad.Position).Magnitude < 25 then near[#near + 1] = pl.Name end
+	end
+	out[#out + 1] = "players near: " .. (#near > 0 and table.concat(near, ",") or "none")
+	return table.concat(out, " ")
+end
 local function useKeypad(pad, safe, label)
 	for attempt = 1, 2 do
 		check()
 		local model = pad.Parent
 		grants[model] = nil
+		-- somebody else is typing on it: wait for them to finish or give up
+		local busy = os.clock()
+		while type(model:GetAttribute("Input")) == "string" and model:GetAttribute("Input") ~= "" and os.clock() - busy < 6 do
+			say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
+		end
 		say(label .. ": keypad")
 		interact(pad, "keypad", "start")
 		local t = os.clock()
 		while not grants[model] and os.clock() - t < 4 do check(); task.wait(0.05) end
 		flog(("%s: keypad %s after %.1f s"):format(label, grants[model] and "granted" or "NOT granted", os.clock() - t))
+		if not grants[model] then flog(label .. ": " .. keypadReport(pad, safe)) end
 		task.wait(0.5)
 		say(label .. ": entering the code")
 		fire("submit")
@@ -1290,6 +1350,7 @@ local function runOnce()
 	local plan = {}
 	local bombsNeeded = (Farm.Bank and 1 or 0) + (Farm.Club and 1 or 0)
 	local have = bombCount()
+	flog("bombs: " .. bombReport())
 	if bombsNeeded > have and Farm.BuyBombs then plan[#plan + 1] = { job = JOBS.buy, arg = bombsNeeded - have } end
 	-- skip what is already robbed (on cooldown) instead of flying there for nothing; when it is not loaded we cannot tell, so it is tried
 	local wantStorage = Farm.Storage and robbedState("Robberies", "JewelleryStore", "Safes", "StorageSafe") ~= true
