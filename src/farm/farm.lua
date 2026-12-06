@@ -864,6 +864,13 @@ local function throwBomb(at, label)
 		check()
 		local tool = holdBomb()
 		if not tool then error("could not get a bomb into your hand (send me the log)", 0) end
+		-- face the target first: the body keeps looking along the last walked route step otherwise, and the bomb leaves the hand
+		-- in the look direction (the recorded throw was made looking at the door)
+		if pin then
+			local pp = pin.Position
+			local dirv = Vector3.new(at.X - pp.X, 0, at.Z - pp.Z)
+			if dirv.Magnitude > 0.5 then pin = CFrame.lookAt(pp, pp + dirv.Unit) end
+		end
 		task.wait(0.5 + attempt * 0.4)
 		local c = char()
 		local r = hrp()
@@ -892,7 +899,8 @@ local function throwBomb(at, label)
 			flog(label .. ": bomb thrown (the server took it)")
 			task.wait(0.03)
 			pcall(function() hum():UnequipTools() end)
-			flog(label .. ": bomb is down, the charge is blown from the cover")
+			flog(label .. ": bomb thrown, run to the cover and blow it")
+			Farm.BombAt = at
 			return
 		end
 		flog(label .. ": the server did not take the throw: " .. bombReport())
@@ -904,16 +912,29 @@ end
 -- the bombs are remote charges: after the throw they sit there until detonated (the game's inventory controller has
 -- detonateBombs; the recorded farm's call for it was invisible to the spy). Waits `first` seconds for a blast on its own, then
 -- detonates and waits for `opened()` again.
--- run to the cover and blow the charge on the way: only once it has had ~0.9 s to land AND you are >= 45 st from it, so the
--- blast (about 2 s after the call) never catches you; a cover closer than 65 st is pushed out to 70 st (22 st killed you before)
+-- where did the charge land? (logged when a safe stays shut, to tell a misplaced bomb from a missed detonation)
+local function bombProbe(at, label)
+	pcall(function()
+		local out = {}
+		for _, p in ipairs(workspace:GetPartBoundsInRadius(at, 60)) do
+			local n = p:GetFullName()
+			if (n:lower():find("bomb") or n:lower():find("explo")) and #out < 6 then
+				out[#out + 1] = ("%s @%.0f,%.0f,%.0f (%.1f st from target)"):format(n:sub(-40), p.Position.X, p.Position.Y, p.Position.Z, (p.Position - at).Magnitude)
+			end
+		end
+		flog(label .. ": bomb parts near the target: " .. (#out > 0 and table.concat(out, " | ") or "none"))
+	end)
+end
+-- blow the charge 0.15 s after the throw (the timing of the recorded farm; waiting until you are far away left the vault shut) and
+-- run at once to a cover 90 st away: the blast comes ~2 s after the call, the run takes ~1.5 s
 local function walkCover(cover, at, label, text)
 	local tThrow = os.clock()
 	local sent = false
 	local off = cover - at
-	if off.Magnitude < 65 then
+	if off.Magnitude < 85 then
 		local flat = Vector3.new(off.X, 0, off.Z)
 		flat = flat.Magnitude > 1 and flat.Unit or Vector3.new(1, 0, 0)
-		cover = at + flat * 70 + Vector3.new(0, 20, 0)
+		cover = at + flat * 90 + Vector3.new(0, 20, 0)
 	end
 	local function blow()
 		if sent then return end
@@ -924,7 +945,7 @@ local function walkCover(cover, at, label, text)
 	local watcher = task.spawn(function()
 		while not sent and alive() do
 			local p = pin and pin.Position
-			if p and os.clock() - tThrow >= 0.9 and (p - at).Magnitude >= 45 then blow() end
+			if os.clock() - tThrow >= 0.15 then blow() end
 			task.wait()
 		end
 	end)
@@ -1334,7 +1355,7 @@ JOBS.bank = { name = "Bank · vault", run = function()
 			check(); task.wait(0.1)
 			vaultDoor = vaultDoor or bank:FindFirstChild("VaultDoor")
 		end
-		if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and not waitLoot(bank, 6) then errMsg = "the vault did not open (cooldown?)" end
+		if not (vaultDoor and vaultDoor:GetAttribute("Opened") == true) and not waitLoot(bank, 6) then bombProbe(ROUTE.bankBomb, "Bank"); errMsg = "the vault did not open (cooldown?)" end
 	end
 	if not errMsg then
 		waitLoot(bank, 8)
@@ -1367,7 +1388,7 @@ JOBS.club = { name = "Club · safe", run = function()
 		throwBomb(ROUTE.clubBomb, "Club")
 		walkCover(ROUTE.clubCover, ROUTE.clubBomb, "Club", "Club: out of the blast")
 		detonate(function() return club:GetAttribute("Opened") == true or anyEnabled(club) end, "Club")
-		if not waitLoot(club, 8) then errMsg = "the club safe did not open (cooldown?)" end
+		if not waitLoot(club, 8) then bombProbe(ROUTE.clubBomb, "Club"); errMsg = "the club safe did not open (cooldown?)" end
 	end
 	if not errMsg then
 		walk(ROUTE.clubLoot - Vector3.new(0, 3, 0), "Club: to the loot")
