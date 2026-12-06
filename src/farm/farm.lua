@@ -21,6 +21,7 @@ local Util = __import("client/utility")
 local Farm = {
 	Running = false, Info = "idle",
 	Bank = true, Club = true, Storage = true, Office = true, Registers = true,
+	Hide = true, HideWalk = 24, HideLoot = 6, -- body kept under the floor while walking / collecting (studs below where the route puts you)
 	BuyBombs = true, Sell = true, Park = true, Hop = true, Repeat = false, RepeatWait = 10,
 	Lift = 300, Climb = 0.85, Step = 600, FootSpeed = 60,
 	Notify = nil, Changed = nil,
@@ -453,6 +454,17 @@ end
 
 -- per-frame holders: the car (while flying / parked) and the character (while working on foot) ---------------------------------
 local holdCar, pin -- CFrames, or nil
+-- HIDING: the body is only ever shown above ground for the break itself (bomb, punches, keypad). Walking runs `HideWalk` studs under
+-- the route; collecting runs `HideLoot` under it (the pickup call is range-checked at 10 st from the real body, so that one stays
+-- shallow). If a collecting round yields nothing while hidden, hiding while collecting is switched off for the rest of the run.
+local walking, lootHideOff = false, false
+local wasBusy, busyCount0, busyHidden, zeroHidden = false, 0, false, 0
+local function hideOffset()
+	if not Farm.Hide then return 0 end
+	if walking then return Farm.HideWalk end
+	if Loot.Busy and not lootHideOff then return Farm.HideLoot end
+	return 0
+end
 local sinkCar = false -- the car settles at 40 studs/s after a jump
 local carParts, carOf = {}, nil
 local noclip, collideWas = false, {}
@@ -481,9 +493,25 @@ local function startLoops()
 				for _, p in ipairs(partsOf(m)) do p.AssemblyLinearVelocity = down; p.AssemblyAngularVelocity = ZERO end
 			end
 		end
+		-- watch the collecting rounds: two hidden rounds in a row that took nothing = the pickup does not work from down there
+		local busy = Loot.Busy == true
+		if busy and not wasBusy then busyCount0, busyHidden = Loot.Count, Farm.Hide and not lootHideOff end
+		if wasBusy and not busy and busyHidden then
+			if Loot.Count == busyCount0 then
+				zeroHidden = zeroHidden + 1
+				if zeroHidden >= 2 and not lootHideOff then lootHideOff = true; pcall(flog, "hiding: two collecting rounds under the floor took nothing, collecting above ground from now on") end
+			else
+				zeroHidden = 0
+			end
+		end
+		wasBusy = busy
 		if pin then
 			local h = hrp()
-			if h then h.CFrame = pin; h.AssemblyLinearVelocity = ZERO end
+			if h then
+				local off = hideOffset()
+				h.CFrame = off ~= 0 and (pin - Vector3.new(0, off, 0)) or pin
+				h.AssemblyLinearVelocity = ZERO
+			end
 		end
 	end)
 	conns[#conns + 1] = RunService.Stepped:Connect(function()
@@ -501,7 +529,7 @@ end
 local function stopLoops()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	conns = {}
-	holdCar, pin, noclip, sinkCar = nil, nil, false, false
+	holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
 	for p in pairs(collideWas) do pcall(function() if p.Parent then p.CanCollide = true end end) end
 	collideWas = {}
 end
@@ -853,6 +881,7 @@ local function walk(to, label, speed, solid)
 	if label then say(label) end
 	if dist > 150 then flog(("long walk: %.0f st from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f)"):format(dist, from.X, from.Y, from.Z, goal.X, goal.Y, goal.Z)) end
 	local t0, dur = os.clock(), dist / math.max(speed or Farm.FootSpeed, 1)
+	walking = true
 	local face = Vector3.new(goal.X - from.X, 0, goal.Z - from.Z)
 	local rot = face.Magnitude > 0.1 and CFrame.lookAt(Vector3.zero, face.Unit) or (pin and pin.Rotation or CFrame.identity)
 	while true do
@@ -862,6 +891,7 @@ local function walk(to, label, speed, solid)
 		if a >= 1 then break end
 		task.wait()
 	end
+	walking = false
 	O.Tracer(nil)
 end
 -- follow a recorded route (root-part positions). A step can carry an action done on arrival:
@@ -3002,6 +3032,7 @@ function Farm.Start()
 	task.spawn(function()
 		findData()
 		surfaceCar() -- started while the car is still parked under the map
+		lootHideOff, zeroHidden = false, 0
 		flog(("start: bombs %d, money %s"):format(bombCount(), tostring(money())))
 		local deaths, passes = 0, 0
 		repeat
@@ -3017,7 +3048,7 @@ function Farm.Start()
 				if wasPrison then deaths = deaths - 1 end
 				flog(wasPrison and "arrested: waiting in prison until you are out" or ("died during the run (%d)"):format(deaths))
 				notify("Autofarm: you died, waiting for the respawn", "warn")
-				holdCar, pin, noclip, sinkCar = nil, nil, false, false
+				holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
 				runChar = nil
 				pcall(function() Loot.Busy = false end)
 				if deaths >= 3 then notify("Autofarm: died 3 times, stopping", "warn"); break end
@@ -3113,7 +3144,7 @@ function Farm.Rescue()
 	local m = car()
 	if not m then notify("no car found", "warn"); return end
 	Farm.Running, stopFlag = false, true
-	holdCar, pin, noclip, sinkCar = nil, nil, false, false
+	holdCar, pin, noclip, sinkCar, walking = nil, nil, false, false, false
 	pcall(stopLoops)
 	local p = m:GetPivot().Position
 	local up = ground(Vector3.new(p.X, 150, p.Z), 0) + Vector3.new(0, 5, 0)
