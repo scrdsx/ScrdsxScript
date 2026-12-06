@@ -1460,6 +1460,7 @@ end
 -- KEYPAD: hold the keypad ("start"), the server answers with (keypad model, you, true) = "type the code"; then the code call, then
 -- "cancel". Measured: answer ~1.1 s after arriving, code ~1.5 s later, safe open 0.5 s after the code, loot enabled ~5.7 s after that.
 local grants, grantConns = {}, {}
+local keypadEvents = {} -- what the server sent about a keypad (logged when no code is granted)
 local keypadReport
 local function watchGrants()
 	for _, c in ipairs(grantConns) do c:Disconnect() end
@@ -1470,6 +1471,7 @@ local function watchGrants()
 	for _, d in ipairs(home:GetChildren()) do
 		if d:IsA("RemoteEvent") then
 			grantConns[#grantConns + 1] = d.OnClientEvent:Connect(function(a, b, c)
+				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and #keypadEvents < 20 then keypadEvents[#keypadEvents + 1] = ("%s(%s,%s)"):format(d.Name:sub(1, 8), tostring(b), tostring(c)) end
 				if typeof(a) == "Instance" and a.Name == "SafeKeypad" and b == lp and c == true then grants[a] = os.clock()
 				elseif (a == "inventory" and type(b) == "table") or (a == "money" and type(b) == "number") then live[a] = b; live.at = os.clock()
 				elseif type(a) == "table" and type(rawget(a, "wantedLevel")) == "number" and rawget(a, "crimes") ~= nil then
@@ -1616,6 +1618,8 @@ local function useKeypad(pad, safe, label)
 		say(label .. ": someone else is on the keypad, waiting"); check(); task.wait(0.2)
 	end
 	if not remote("code") then flog("code remote missing"); return false end
+	pcall(watchGrants) -- re-arm: a grant that arrives while this is not hooked (script reloaded, remote learned late) is lost and the safe never opens
+	keypadEvents = {}
 	local tried = {}
 	-- the sticky note of a far room (the office is one floor up) streams in late: scan again up to 3 times, trying only new numbers
 	for round = 1, 3 do
@@ -1632,7 +1636,7 @@ local function useKeypad(pad, safe, label)
 				if (model:GetAttribute("Input") or "") ~= "" then fire("code", model, ""); task.wait(0.15) end
 				typeCode(model, code)
 				local t = os.clock()
-				while not grants[model] and os.clock() - t < 0.8 do check(); task.wait(0.05) end
+				while not grants[model] and os.clock() - t < 1.4 do check(); task.wait(0.05) end
 				if grants[model] then
 					flog(("%s: code %s accepted (%s)"):format(label, code, seen[code].where))
 					-- the recorded run: the game sends the code-done call ~1.5 s after the grant, the safe opens 0.5 s later
@@ -1649,6 +1653,7 @@ local function useKeypad(pad, safe, label)
 		end
 	end
 	flog(label .. ": no code worked. " .. keypadReport(pad, safe))
+	flog(label .. ": server answers about the keypad: " .. (#keypadEvents > 0 and table.concat(keypadEvents, " ") or "none"))
 	return false
 end
 
@@ -1866,8 +1871,13 @@ local VIM = game:GetService("VirtualInputManager")
 local swingFlip = false
 local punchIdx = 2 -- F key first: it opened both bank doors in the last runs, the bare hit remote changed nothing in 8 punches
 local METHOD_NAMES = { "hit remote", "F key", "mouse click", "mouse1click", "E key", "swing + hit remote" }
+-- only methods that never move or click the real mouse: the hit remote, the F key, swing + hit remote ("mouse click", "mouse1click" and
+-- "E key" stay in METHOD_NAMES for the index but are never selected: they made the real mouse click all the time)
+local PUNCH_ORDER = { 1, 2, 6 }
 local function punchNext()
-	punchIdx = punchIdx % #METHOD_NAMES + 1
+	local nxt = PUNCH_ORDER[1]
+	for i, m in ipairs(PUNCH_ORDER) do if m == punchIdx then nxt = PUNCH_ORDER[i % #PUNCH_ORDER + 1] end end
+	punchIdx = nxt
 	flog("punch method -> " .. METHOD_NAMES[punchIdx])
 end
 local function punchKey()
