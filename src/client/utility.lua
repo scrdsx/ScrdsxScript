@@ -148,18 +148,21 @@ local function walk(t, depth, prefix, seen, fn)
 	end
 end
 local function pathStr(path) local o = {}; for _, k in ipairs(path) do o[#o + 1] = tostring(k) end; return table.concat(o, ".") end
--- finds the exact field: first a key that says "stolen", else a number that rounds to what the phone shows
+-- how far the phone's rounded text ("79.62k") can be from the real number
+local function tolFor(v) return v >= 1e6 and 5000 or (v >= 1e3 and 5 or 0.5) end
+-- finds the exact field: a number that rounds to what the phone shows (unique), else a key that says "stolen" whose value agrees.
+-- Measured 2026-12-06: the client copy has stolenMoney = 0 and wantedLevel = 0 while the phone shows 79.62k, so that key alone
+-- is never trusted against the phone.
 local function hunt(d, phoneVal)
 	local byName, byValue, nValue = nil, nil, 0
-	local tol = phoneVal and (phoneVal >= 1e6 and 5000 or (phoneVal >= 1e3 and 5 or 0.5)) or 0
+	local tol = phoneVal and tolFor(phoneVal) or 0
 	walk(d, 1, {}, {}, function(path, v)
 		local last = tostring(path[#path]):lower()
-		if not byName and last:find("stolen", 1, true) then byName = path end
+		if not byName and last:find("stolen", 1, true) and (not phoneVal or math.abs(v - phoneVal) <= tol) then byName = path end
 		if phoneVal and phoneVal > 0 and last ~= "money" and math.abs(v - phoneVal) <= tol then byValue = path; nValue = nValue + 1 end
 	end)
-	if byName then return byName end
 	if nValue == 1 then return byValue end
-	return nil
+	return byName
 end
 local function readPending()
 	if not (P.label and P.label.Parent) and os.clock() - P.lastFind > 10 then P.lastFind = os.clock(); P.label = findPhoneLabel() end
@@ -169,8 +172,9 @@ local function readPending()
 		if not P.path and os.clock() - P.lastHunt > 5 then P.lastHunt = os.clock(); P.path = hunt(d, phoneVal) end
 		if P.path then
 			local v = getPath(d, P.path)
-			if v then M.pendSrc = "game data (" .. pathStr(P.path) .. ")"; return v end
-			P.path = nil
+			-- the data field must agree with the phone whenever the phone shows a number; a stale copy is dropped
+			if v and (not phoneVal or math.abs(v - phoneVal) <= tolFor(phoneVal)) then M.pendSrc = "game data (" .. pathStr(P.path) .. ")"; return v end
+			if v == nil or phoneVal then P.path = nil end
 		end
 	end
 	local ch = lp.Character
